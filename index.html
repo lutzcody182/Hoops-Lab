@@ -672,7 +672,7 @@ async function fetchSummary(gid){
 
 /* Conference names + season scoring (points for/against) from standings */
 async function loadStandings(season){
-  const key = 'hl.stand2.' + season; const cached = lsGet(key, season === currentSeason() ? 6*3600e3 : 7*86400e3);
+  const key = 'hl.stand3.' + season; const cached = lsGet(key, season === currentSeason() ? 3*3600e3 : 7*86400e3);
   if (cached) return cached;
   try {
     const j = await Net.get(`${ESPN_V2}/standings?season=${season}`, { timeout: 20000 });
@@ -680,10 +680,12 @@ async function loadStandings(season){
     const walk = (node, confName, confAbbr) => {
       if (!node) return; const nm = node.name && node.standings ? node.name : confName; const ab = node.standings ? (node.abbreviation || node.shortName || node.name) : confAbbr;
       for (const e of node.standings?.entries || []){ const id = String(e.team?.id || ''); if (!id) continue; out.conf[id] = { name: nm, abbr: ab };
-        const sm = {}; for (const s of e.stats || []) sm[s.name || s.type] = num(s.value ?? s.displayValue);
+        // ESPN lists the overall, home, away and conference splits one after another under the same stat names —
+        // keep the FIRST (overall) value of each, and read the "overall" summary ("7-0") when it's there
+        const sm = {}; let overall = null; for (const s of e.stats || []){ const k = s.name || s.type; if (k === 'overall' && overall == null) overall = s.displayValue || s.summary || null; if (!(k in sm)) sm[k] = num(s.value ?? s.displayValue); }
         out.pts[id] = { pf: sm.avgPointsFor, pa: sm.avgPointsAgainst, gp: sm.gamesPlayed ?? ((sm.wins ?? 0) + (sm.losses ?? 0)) };
         out.names[id] = { name: e.team?.displayName || e.team?.name || e.team?.location || id, abbr: e.team?.abbreviation || '', logo: (e.team?.logos || [])[0]?.href || e.team?.logo || '' };
-        if (sm.wins != null && sm.losses != null) out.rec[id] = `${sm.wins}-${sm.losses}`; }
+        if (overall && /^\d+-\d+$/.test(overall)) out.rec[id] = overall; else if (sm.wins != null && sm.losses != null) out.rec[id] = `${sm.wins}-${sm.losses}`; }
       for (const ch of node.children || []) walk(ch, nm, ab);
     };
     walk(j, null, null); lsSet(key, out); ok('priors'); return out;
