@@ -419,7 +419,11 @@ async function loadServerDay(day){ const d = await srvGet(`days/${day}.json`, 60
 /* Ratings + first-half lines saved by the collector */
 async function syncServer(){
   if (!SRV.base) return;
-  const [rt, D, cb, sm] = await Promise.all([srvGet('ratings.json', 30*60e3), loadServerDay(S.date), srvGet('calib.json', 30*60e3), srvGet('shotmodel.json', 6*3600e3)]);
+  // Re-download ratings/calibration as soon as the collector has run again (keyed to its last-run time), not on a fixed 30-minute clock
+  const st = await srvGet('status.json', 60e3); if (st) S.srvStatus = st;
+  const ver = st && st.lastRun ? Date.parse(st.lastRun) || 0 : Math.floor(Date.now()/(30*60e3));
+  const srvGetV = async f => { try { return await Net.get(SRV.base + f + '?v=' + ver, { ttl: 6*3600e3, timeout: 15000 }); } catch { return null; } };
+  const [rt, D, cb, sm] = await Promise.all([srvGetV('ratings.json'), loadServerDay(S.date), srvGetV('calib.json'), srvGet('shotmodel.json', 6*3600e3)]);
   let changed = false;
   if (cb && (!CAL.data || CAL.data.updated !== cb.updated)){ applyCalib(cb); changed = true; }
   if (sm && sm.bins && (!S.shotModel || S.shotModel.updated !== sm.updated)){ S.shotModel = sm; changed = true; }
