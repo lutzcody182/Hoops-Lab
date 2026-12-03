@@ -274,15 +274,14 @@ tr.tot td{border-top:1px solid rgba(255,255,255,.18)}
   <input type="number" id="setRefresh" min="5" max="60">
   <label>Simulations per projection</label>
   <select id="setSims"><option>500</option><option>1000</option><option>2000</option><option>4000</option></select>
-  <label>Sportsbook feed URL — your Cloudflare Worker, e.g. https://hoops-lab-odds.yourname.workers.dev/ncaab-odds (never paste an API key here)</label>
-  <input type="url" id="setProxy" placeholder="https://your-worker.workers.dev/ncaab-odds">
+  <!-- Sportsbook feed (The Odds API) turned off: betting lines come from ESPN only -->
+  <input type="hidden" id="setProxy" value="">
   <label><input type="checkbox" id="setTicker" style="width:auto"> Show the bottom-line ticker</label>
   <label>Preferred sportsbook for card lines, cover status and model probabilities</label>
   <select id="setBook"><option value="fanduel">FanDuel</option><option value="draftkings">DraftKings</option><option value="williamhill_us">Caesars</option><option value="fanatics">Fanatics</option><option value="espnbet">theScore Bet</option></select>
   <label>History repo for the background collector (owner/repo). Leave blank to detect it from your GitHub Pages address.</label>
   <input type="text" id="setHist" placeholder="lutzcody182/Hoops-Lab">
-  <label>Extra feed poll interval (seconds, min 60)</label>
-  <input type="number" id="setProxyEvery" min="60" max="900">
+  <input type="hidden" id="setProxyEvery" value="120">
   <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">
     <button class="btn on" id="saveSettings">Save</button>
     <button class="btn" id="exportData">Export history (JSON)</button>
@@ -340,7 +339,7 @@ const S = {
 
 function loadSettings(){
   const d = { refresh: 15, sims: 1000, proxy: '', proxyEvery: 120, book: 'fanduel', histRepo: '' };
-  try { return Object.assign(d, JSON.parse(localStorage.getItem('hl.settings') || '{}')); } catch { return d; }
+  try { const o = Object.assign(d, JSON.parse(localStorage.getItem('hl.settings') || '{}')); o.proxy = ''; return o; } catch { return d; } // sportsbook feed (Odds API) is off
 }
 function saveSettingsLS(){ try { localStorage.setItem('hl.settings', JSON.stringify(S.settings)); } catch {} }
 
@@ -742,8 +741,9 @@ async function loadPrior(teamId){
 const BOOK_KEYS = [['fanduel','FanDuel'],['draftkings','DraftKings'],['williamhill_us','Caesars'],['fanatics','Fanatics'],['espnbet','theScore Bet']];
 function nameTokens(s){ return new Set(String(s||'').toLowerCase().replace(/&/g,' and ').replace(/\(.*?\)/g,' ').replace(/\bst\b\.?/g,'state').replace(/[^a-z0-9 ]/g,' ').split(/\s+/).filter(w => w && !['the','of','university'].includes(w))); }
 function nameSim(a, b){ const A = nameTokens(a), B = nameTokens(b); if (!A.size || !B.size) return 0; let n = 0; for (const w of A) if (B.has(w)) n++; return n/Math.max(A.size, B.size); }
+const ODDS_FEED_ON = false; // The Odds API (sportsbook feed + first-half lines) is turned off — lines come from ESPN
 async function fetchProxyOdds(){
-  const url = S.settings.proxy; if (!url) return;
+  const url = S.settings.proxy; if (!ODDS_FEED_ON || !url) return;
   try {
     const ctl = new AbortController(); const tmo = setTimeout(() => ctl.abort(), 15000);
     const r = await fetch(url, { signal: ctl.signal, cache: 'no-store' }); clearTimeout(tmo);
@@ -790,7 +790,7 @@ async function fetchProxyOdds(){
 /* First-half lines: one game per request through your Worker (/ncaab-1h), ~2 credits per game per pull */
 function workerBase(){ try { const u = new URL(S.settings.proxy); return u.origin; } catch { return null; } }
 async function fetchH1Lines(gid){
-  const base = workerBase(), id = S.oddsEventId.get(gid); if (!base || !id) return null;
+  const base = workerBase(), id = S.oddsEventId.get(gid); if (!ODDS_FEED_ON || !base || !id) return null;
   try {
     const j = await Net.get(`${base}/ncaab-1h?event=${id}`, { timeout: 15000, ttl: 5*60e3 });
     if (!j || j.error) throw new Error(j && j.error || 'no data');
@@ -2376,7 +2376,7 @@ function tabOdds(g, det){
   const books = []; if (det && det.pick && det.pick.length) books.push(...det.pick); else if (g.odds) books.push(g.odds);
   books.push(...(S.extraOdds.get(g.gid) || []));
   const p = S.proj.get(g.gid);
-  if (!books.length) return `<div class="section"><h3>Betting lines</h3>No lines have been posted for this game in the available feeds. ${S.settings.proxy ? '' : 'Add your FanDuel/DraftKings feed in Settings to check another source.'}</div>`;
+  if (!books.length) return `<div class="section"><h3>Betting lines</h3>No lines have been posted for this game in the available feeds.</div>`;
   const rows = books.map(o => { const [ih, ia] = devig(o.mlH, o.mlA);
     return `<tr><td>${esc(o.book)}${o.src === 'espn' ? ' <small class="na" style="font-style:normal">via ESPN</small>' : ''}</td>
       <td class="num">${o.open?.homeSpread != null ? line(o.open.homeSpread) + (o.openIsFirstSeen ? '*' : '') : NA}</td><td class="num"><b>${line(o.homeSpread)}</b> <small>${o.spOddsH != null ? '(' + odds(o.spOddsH) + ')' : ''}</small></td>
@@ -2414,7 +2414,7 @@ function h1Section(g, p){
   let h = `<div class="section"><h3>First half</h3>`;
   if (L.length){
     h += `<div class="tw"><table><thead><tr><th>Book</th><th>1H spread (${esc(H)})</th><th>1H total</th><th>Updated</th></tr></thead><tbody>${L.map(o => `<tr><td>${esc(o.book)}</td><td class="num">${line(o.homeSpread)} <small>${o.spOddsH != null ? '(' + odds(o.spOddsH) + ')' : ''}</small></td><td class="num">${o.total ?? NA} <small>${o.overOdds != null ? '(' + odds(o.overOdds) + '/' + odds(o.underOdds) + ')' : ''}</small></td><td>${tm(o.ts)}</td></tr>`).join('')}</tbody></table></div>`;
-  } else h += `<div class="note">${S.settings.proxy ? (S.oddsEventId.has(g.gid) ? 'No first-half lines posted for this game yet.' : 'This game isn\'t in your sportsbook feed, so first-half lines aren\'t available.') : 'Connect your sportsbook feed in Settings to see first-half lines.'}</div>`;
+  } else h += `<div class="note">First-half lines aren’t available — they came from the sportsbook feed, which is turned off. The model’s first-half projection is still shown.</div>`;
   if (h1 && !h1.final){
     const Lp = h1.line;
     h += `<div class="tiles" style="margin-top:8px">
@@ -3174,7 +3174,7 @@ document.getElementById('hideNonD1').onchange = e => { S.hideNonD1 = e.target.ch
 document.getElementById('search').oninput = e => { S.filter.q = e.target.value.trim(); renderBoard(); };
 document.getElementById('settingsBtn').onclick = () => { const s = S.settings; document.getElementById('setRefresh').value = s.refresh; document.getElementById('setSims').value = String(s.sims); document.getElementById('setProxy').value = s.proxy; document.getElementById('setProxyEvery').value = s.proxyEvery; document.getElementById('setBook').value = s.book || 'fanduel'; document.getElementById('setTicker').checked = s.ticker !== false; document.getElementById('setHist').value = s.histRepo || ''; document.getElementById('settings').classList.add('open'); };
 document.getElementById('saveSettings').onclick = () => {
-  const url = document.getElementById('setProxy').value.trim();
+  const url = ''; // sportsbook feed is off
   if (/api[_-]?key=|apikey=/i.test(url)){ alertBox('That URL contains an API key. Keep keys on your backend proxy — paste only the proxy URL.'); return; }
   S.settings.refresh = clamp(+document.getElementById('setRefresh').value || 15, 5, 60); S.settings.sims = +document.getElementById('setSims').value || 1000;
   S.settings.proxy = url; S.settings.proxyEvery = clamp(+document.getElementById('setProxyEvery').value || 120, 60, 900); S.settings.book = document.getElementById('setBook').value; S.settings.ticker = document.getElementById('setTicker').checked; S.settings.histRepo = document.getElementById('setHist').value.trim();
