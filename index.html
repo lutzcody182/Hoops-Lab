@@ -2533,19 +2533,20 @@ async function renderRank(){
   }
   if (tab === 'ats' || tab === 'ou'){
     const minG = S.atsMin ?? 3, isA = tab === 'ats';
-    const wl = a => a ? `${a[0]}-${a[1]}` : '—', wlv = a => a && a[0] + a[1] ? a[0] / (a[0] + a[1]) : -1;
+    const sv = (w, l) => w + l ? (w / (w + l) + (w - l) * 1e-5).toFixed(6) : ''; // win % first, ties broken by the bigger record
+    const wl = a => a ? `${a[0]}-${a[1]}` : '—', wlv = a => a ? sv(a[0], a[1]) : '';
     const pctOf = (w, l) => w + l ? w / (w + l) : null;
     const seq = (s2, good) => `<span style="letter-spacing:1px;font-family:var(--mono,monospace)">${[...(s2 || '')].map(ch => `<span class="${ch === good ? 'good' : ch === 'P' ? 'na' : 'bad'}">${ch}</span>`).join('')}</span>`;
     const strk = (st, good) => st ? `<span class="${st[0] === good ? 'good' : 'bad'}">${st}</span>` : '—';
     const list = rows.filter(id => T[id].ats && (isA ? T[id].ats.g : T[id].ats.ou.g) >= minG);
     if (isA){
-      list.sort((a, b) => (pctOf(T[b].ats.w, T[b].ats.l) - pctOf(T[a].ats.w, T[a].ats.l)) || (T[b].ats.cm - T[a].ats.cm));
+      list.sort((a, b) => ((+sv(T[b].ats.w, T[b].ats.l) || -1) - (+sv(T[a].ats.w, T[a].ats.l) || -1)) || ((T[b].ats.cm ?? -99) - (T[a].ats.cm ?? -99)));
       head = `<th>#</th><th>Team</th><th>Conf</th><th>Record</th><th title="Wins-losses-pushes against the spread">ATS</th><th title="Share of decided games covered">Cover %</th><th title="Average points the team beat (+) or missed (−) the spread by">Avg vs spread</th><th>As favorite</th><th>As underdog</th><th>Home</th><th>Away</th><th title="Most recent on the right">Last 5</th><th>Streak</th>`;
-      body = list.map((id, i) => { const a = T[id].ats, cp = pctOf(a.w, a.l); return `<tr><td class="num">${i + 1}</td><td>${nameCell(id)}</td><td>${esc((S.conf.get(id) || {}).abbr || '')}</td><td>${esc((S.teamRec || {})[id] || '')}</td><td class="num" data-v="${cp ?? -1}"><b>${a.w}-${a.l}${a.p ? '-' + a.p : ''}</b></td><td class="num" data-v="${cp ?? -1}">${cp == null ? '—' : `<span class="${cp >= 0.6 ? 'good' : cp <= 0.4 ? 'bad' : ''}">${Math.round(cp * 100)}%</span>`}</td><td class="num" data-v="${a.cm ?? -99}">${a.cm == null ? '—' : sgn(a.cm)}</td><td class="num" data-v="${wlv(a.fav)}">${wl(a.fav)}</td><td class="num" data-v="${wlv(a.dog)}">${wl(a.dog)}</td><td class="num" data-v="${wlv(a.home)}">${wl(a.home)}</td><td class="num" data-v="${wlv(a.away)}">${wl(a.away)}</td><td data-v="${[...(a.l5 || '')].filter(c => c === 'W').length}">${seq(a.l5, 'W')}</td><td data-v="${a.st ? (a.st[0] === 'W' ? 1 : -1) * +a.st.slice(1) : 0}">${strk(a.st, 'W')}</td></tr>`; }).join('');
+      body = list.map((id, i) => { const a = T[id].ats, cp = pctOf(a.w, a.l); return `<tr><td class="num">${i + 1}</td><td>${nameCell(id)}</td><td>${esc((S.conf.get(id) || {}).abbr || '')}</td><td>${esc((S.teamRec || {})[id] || '')}</td><td class="num" data-v="${sv(a.w, a.l)}"><b>${a.w}-${a.l}${a.p ? '-' + a.p : ''}</b></td><td class="num" data-v="${sv(a.w, a.l)}">${cp == null ? '—' : `<span class="${cp >= 0.6 ? 'good' : cp <= 0.4 ? 'bad' : ''}">${Math.round(cp * 100)}%</span>`}</td><td class="num" data-v="${a.cm ?? ''}">${a.cm == null ? '—' : sgn(a.cm)}</td><td class="num" data-v="${wlv(a.fav)}">${wl(a.fav)}</td><td class="num" data-v="${wlv(a.dog)}">${wl(a.dog)}</td><td class="num" data-v="${wlv(a.home)}">${wl(a.home)}</td><td class="num" data-v="${wlv(a.away)}">${wl(a.away)}</td><td data-v="${[...(a.l5 || '')].filter(c => c === 'W').length}">${seq(a.l5, 'W')}</td><td data-v="${a.st ? (a.st[0] === 'W' ? 1 : -1) * +a.st.slice(1) : 0}">${strk(a.st, 'W')}</td></tr>`; }).join('');
     } else {
-      list.sort((a, b) => (pctOf(T[b].ats.ou.o, T[b].ats.ou.u) - pctOf(T[a].ats.ou.o, T[a].ats.ou.u)) || (T[b].ats.ou.m - T[a].ats.ou.m));
+      list.sort((a, b) => ((+sv(T[b].ats.ou.o, T[b].ats.ou.u) || -1) - (+sv(T[a].ats.ou.o, T[a].ats.ou.u) || -1)) || ((T[b].ats.ou.m ?? -99) - (T[a].ats.ou.m ?? -99)));
       head = `<th>#</th><th>Team</th><th>Conf</th><th title="Overs-unders-pushes">O/U</th><th title="Share of decided games that went over">Over %</th><th title="Average points the game finished above (+) or below (−) the total">Avg vs total</th><th title="Most recent on the right">Last 5</th><th>Streak</th>`;
-      body = list.map((id, i) => { const u = T[id].ats.ou, op = pctOf(u.o, u.u); return `<tr><td class="num">${i + 1}</td><td>${nameCell(id)}</td><td>${esc((S.conf.get(id) || {}).abbr || '')}</td><td class="num" data-v="${op ?? -1}"><b>${u.o}-${u.u}${u.p ? '-' + u.p : ''}</b></td><td class="num" data-v="${op ?? -1}">${op == null ? '—' : `<span class="${op >= 0.6 ? 'good' : op <= 0.4 ? 'bad' : ''}">${Math.round(op * 100)}%</span>`}</td><td class="num" data-v="${u.m ?? -99}">${u.m == null ? '—' : sgn(u.m)}</td><td data-v="${[...(u.l5 || '')].filter(c => c === 'O').length}">${seq(u.l5, 'O')}</td><td data-v="${u.st ? (u.st[0] === 'O' ? 1 : -1) * +u.st.slice(1) : 0}">${strk(u.st, 'O')}</td></tr>`; }).join('');
+      body = list.map((id, i) => { const u = T[id].ats.ou, op = pctOf(u.o, u.u); return `<tr><td class="num">${i + 1}</td><td>${nameCell(id)}</td><td>${esc((S.conf.get(id) || {}).abbr || '')}</td><td class="num" data-v="${sv(u.o, u.u)}"><b>${u.o}-${u.u}${u.p ? '-' + u.p : ''}</b></td><td class="num" data-v="${sv(u.o, u.u)}">${op == null ? '—' : `<span class="${op >= 0.6 ? 'good' : op <= 0.4 ? 'bad' : ''}">${Math.round(op * 100)}%</span>`}</td><td class="num" data-v="${u.m ?? ''}">${u.m == null ? '—' : sgn(u.m)}</td><td data-v="${[...(u.l5 || '')].filter(c => c === 'O').length}">${seq(u.l5, 'O')}</td><td data-v="${u.st ? (u.st[0] === 'O' ? 1 : -1) * +u.st.slice(1) : 0}">${strk(u.st, 'O')}</td></tr>`; }).join('');
     }
     note = `<span class="chips" style="display:inline-flex;margin-right:8px">Min games: ${[1, 3, 5, 8].map(n => `<button class="btn sm ${minG === n ? 'on' : ''}" data-atsmin="${n}">${n}</button>`).join('')}</span>` +
       (isA ? 'Sorted by cover %, best first — click Cover % again (or Avg vs spread) to flip it and see the worst. ' : 'Sorted by over %, most overs first — click Over % again to see the best under teams. ') +
@@ -2786,7 +2787,7 @@ function cellSortVal(td){
   const t = (td.textContent || '').trim().replace(/−/g, '-');
   const money = t.match(/^([+\-]?)\$([\d,]+(\.\d+)?)/); if (money) return (money[1] === '-' ? -1 : 1)*parseFloat(money[2].replace(/,/g, ''));
   if (!t || /^(—|n\/a|-)$/.test(t) || /^n\/a/.test(t)) return null;
-  let m = t.match(/^(\d+)-(\d+)(?:-(\d+))?\b/); if (m && !/^\d+-\d+\s*\d/.test(t.replace(/\s+/g, ' ')) && t.length <= 9){ const w = +m[1], l = +m[2]; return w + l ? w/(w + l) + w*1e-6 : 0; }
+  let m = t.match(/^(\d+)-(\d+)(?:-(\d+))?\b/); if (m && !/^\d+-\d+\s*\d/.test(t.replace(/\s+/g, ' ')) && t.length <= 9){ const w = +m[1], l = +m[2]; return w + l ? w/(w + l) + (w - l)*1e-5 : null; }
   m = t.replace(/^#/, '').match(/^[+\-−]?\d+(\.\d+)?/); if (m) return parseFloat(m[0].replace('−', '-'));
   return t.toLowerCase();
 }
@@ -2801,6 +2802,7 @@ function makeSortable(table, key){
       if (x == null && y == null) return 0; if (x == null) return 1; if (y == null) return -1;
       if (typeof x === 'number' && typeof y === 'number') return (x - y)*st.dir; return String(x).localeCompare(String(y))*st.dir; });
     rows.forEach(r => { r.classList.remove('rkline'); tbody.appendChild(r); });
+    if (ths[0] && ths[0].textContent.replace(/[▲▼]/g, '').trim() === '#') rows.forEach((r, i) => { r.cells[0].textContent = i + 1; }); // position column follows the new order
   };
   ths.forEach((th, i) => { if (!th.textContent.trim()) return; th.classList.add('sortable'); th.title = (th.title ? th.title + ' — ' : '') + 'Click to sort';
     th.onclick = () => { const cur = S.sorts[key]; const sample = [...tbody.rows].map(r => r.cells[i] && cellSortVal(r.cells[i])).find(v => v != null);
