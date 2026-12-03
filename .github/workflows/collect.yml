@@ -547,6 +547,35 @@ jobs:
             }
           }
 
+          /* ---------- ATS + over/under records per team, from the last pregame line saved before tip (ESPN) ---------- */
+          function addATS(ratings){
+            const byG = new Map(LOG.games.map(x => [x.gid, x])), T = ratings.teams, out = {};
+            const rows = perf.slice().sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
+            for (const r of rows){
+              const x = byG.get(r.gid); if (!x || r.h == null || r.a == null) continue;
+              const c = r.cps && r.cps.Pregame, pl = r.pregameLine || {};
+              const sp = c && c.lineSpread != null ? c.lineSpread : pl.homeSpread, tl = c && c.lineTotal != null ? c.lineTotal : pl.total;
+              if (sp == null && tl == null) continue;
+              const mar = r.h - r.a, tot = r.h + r.a;
+              for (const side of ['h', 'a']){
+                const id = String(side === 'h' ? x.h : x.a); if (!T[id]) continue; // D1 teams only
+                const o = out[id] = out[id] || { g: 0, w: 0, l: 0, p: 0, cm: 0, fav: [0, 0], dog: [0, 0], home: [0, 0], away: [0, 0], seq: '', o: 0, u: 0, op: 0, tm: 0, ouSeq: '', ng: 0 };
+                if (sp != null){
+                  const mySp = side === 'h' ? sp : -sp, v = (side === 'h' ? mar : -mar) + mySp; o.g++; o.cm += v;
+                  const k = v > 0 ? 'W' : v < 0 ? 'L' : 'P'; if (k === 'W') o.w++; else if (k === 'L') o.l++; else o.p++; o.seq += k;
+                  if (k !== 'P'){ const i = k === 'W' ? 0 : 1; if (mySp < 0) o.fav[i]++; else if (mySp > 0) o.dog[i]++; if (x.n) {} else if (side === 'h') o.home[i]++; else o.away[i]++; }
+                }
+                if (tl != null){ const d = tot - tl; o.ng++; o.tm += d; const k = d > 0 ? 'O' : d < 0 ? 'U' : 'P'; if (k === 'O') o.o++; else if (k === 'U') o.u++; else o.op++; o.ouSeq += k; }
+              }
+            }
+            for (const [id, o] of Object.entries(out)){
+              const streak = sq => { const t = sq.replace(/P/g, ''); if (!t) return ''; const last = t[t.length - 1]; let n = 0; for (let i = t.length - 1; i >= 0 && t[i] === last; i--) n++; return last + n; };
+              T[id].ats = { g: o.g, w: o.w, l: o.l, p: o.p, cm: o.g ? +(o.cm / o.g).toFixed(1) : null, fav: o.fav, dog: o.dog, home: o.home, away: o.away, l5: o.seq.slice(-5), st: streak(o.seq),
+                ou: { g: o.ng, o: o.o, u: o.u, p: o.op, m: o.ng ? +(o.tm / o.ng).toFixed(1) : null, l5: o.ouSeq.slice(-5), st: streak(o.ouSeq) } };
+            }
+            ratings.atsNote = 'Lines are the last pregame line saved before tip (ESPN, usually DraftKings), for games the collector tracked.';
+          }
+
           let LOG, LOG_IDS;
           (async () => {
             S.date = today;
@@ -581,6 +610,7 @@ jobs:
             // 7-day rank change for the rankings table
             const wk = Object.keys(hist.days).filter(d => d <= (() => { const t = new Date(today + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() - 7); return t.toISOString().slice(0, 10); })()).sort().pop();
             if (wk) for (const [id, r] of Object.entries(ratings.teams)){ const old = hist.days[wk].t[id]; if (old) r.rk7 = old[1] - r.rk; }
+            addATS(ratings); // season ATS + over/under records for every team (Top 25 → ATS / Over-Under tabs)
             writeJ('ratings.json', ratings);
             for (const d of daysToRun) await runDay(d);
             writeJ('log.json', LOG); writeJ('state.json', STATE);
