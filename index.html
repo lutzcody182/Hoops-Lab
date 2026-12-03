@@ -1933,7 +1933,7 @@ function renderStatus(){
   const d = (o, label) => `<span><span class="dot ${o.err && (!o.ok || o.errAt > o.ok) ? 'err' : o.ok ? 'ok' : 'idle'}"></span>${label}: ${o.ok ? ago(o.ok) : o.err ? 'error' : 'idle'}${o.err && o.errAt > (o.ok || 0) ? ' (' + esc(o.err) + ')' : ''}</span>`;
   try { renderTicker(); } catch (e){ console.error(e); }
   document.getElementById('statusLine').innerHTML = `<span><b>${vis.length}</b> games${hidden ? ` <span class="na" style="font-style:normal">(+${hidden} non-D1 hidden)</span>` : ''} · <b class="${live ? 'bad' : ''}">${live}</b> live · ${cnt('pre')} upcoming · ${cnt('post')} final</span>` +
-    d(h.scoreboard, 'Scores (ESPN)') + d(h.summary, 'Box/PBP (ESPN)') + d(h.priors, 'Team history') + (S.settings.proxy ? d(h.proxy, 'Sportsbook feed') + (S.oddsQuota ? `<span>Odds API credits left: <b>${S.oddsQuota.remaining ?? '?'}</b> · ${S.oddsQuota.matched ?? 0}/${S.oddsQuota.events ?? 0} games matched</span>` : '') : '<span>Sportsbook feed: not configured (DraftKings via ESPN only)</span>') +
+    d(h.scoreboard, 'Scores (ESPN)') + d(h.summary, 'Box/PBP (ESPN)') + d(h.priors, 'Team history') + (S.settings.proxy ? d(h.proxy, 'Sportsbook feed') + (S.oddsQuota ? `<span>Odds API credits left: <b>${S.oddsQuota.remaining ?? '?'}</b> · ${S.oddsQuota.matched ?? 0}/${S.oddsQuota.events ?? 0} games matched</span>` : '') : '<span>Betting lines: ESPN (DraftKings)</span>') +
     (S.srvStatus ? `<span><span class="dot ${Date.now() - Date.parse(S.srvStatus.lastRun) < 20*60e3 ? 'ok' : 'idle'}"></span>Collector: ${ago(Date.parse(S.srvStatus.lastRun))}</span>` : '') +
     `<span><span class="model">dotted</span> / <span class="tag">MODEL</span> = model estimate</span><span>Auto-refresh: ${anyLive() ? S.settings.refresh + 's (live)' : S.date === todayStr() ? '60s' : 'off (past/future date)'}</span>`;
 }
@@ -2527,8 +2527,28 @@ async function renderRank(){
     body = list.map((id, i) => { const x = T[id].style; return `<tr><td class="num">${i + 1}</td><td>${nameCell(id)}</td><td class="num"><b>${pct(x.trPct)}</b></td><td class="num">${r3(x.trPPP)}</td><td class="num">${r3(x.hcPPP)}</td><td class="num">${pct(x.dTrPct)}</td><td class="num">${r3(x.dTrPPP)}</td><td class="num">${r3(x.dHcPPP)}</td><td class="num">${x.scpG ?? '—'}</td><td class="num">${x.potpG ?? '—'}</td><td class="num">${x.g}</td></tr>`; }).join('');
     note = 'Transition = first shot, free throw or turnover within 10 seconds of a defensive rebound or turnover, read from play-by-play. Season totals vs D1 opponents.';
   }
+  if (tab === 'ats' || tab === 'ou'){
+    const minG = S.atsMin ?? 3, isA = tab === 'ats';
+    const wl = a => a ? `${a[0]}-${a[1]}` : '—', wlv = a => a && a[0] + a[1] ? a[0] / (a[0] + a[1]) : -1;
+    const pctOf = (w, l) => w + l ? w / (w + l) : null;
+    const seq = (s2, good) => `<span style="letter-spacing:1px;font-family:var(--mono,monospace)">${[...(s2 || '')].map(ch => `<span class="${ch === good ? 'good' : ch === 'P' ? 'na' : 'bad'}">${ch}</span>`).join('')}</span>`;
+    const strk = (st, good) => st ? `<span class="${st[0] === good ? 'good' : 'bad'}">${st}</span>` : '—';
+    const list = rows.filter(id => T[id].ats && (isA ? T[id].ats.g : T[id].ats.ou.g) >= minG);
+    if (isA){
+      list.sort((a, b) => (pctOf(T[b].ats.w, T[b].ats.l) - pctOf(T[a].ats.w, T[a].ats.l)) || (T[b].ats.cm - T[a].ats.cm));
+      head = `<th>#</th><th>Team</th><th>Conf</th><th>Record</th><th title="Wins-losses-pushes against the spread">ATS</th><th title="Share of decided games covered">Cover %</th><th title="Average points the team beat (+) or missed (−) the spread by">Avg vs spread</th><th>As favorite</th><th>As underdog</th><th>Home</th><th>Away</th><th title="Most recent on the right">Last 5</th><th>Streak</th>`;
+      body = list.map((id, i) => { const a = T[id].ats, cp = pctOf(a.w, a.l); return `<tr><td class="num">${i + 1}</td><td>${nameCell(id)}</td><td>${esc((S.conf.get(id) || {}).abbr || '')}</td><td>${esc((S.teamRec || {})[id] || '')}</td><td class="num" data-v="${cp ?? -1}"><b>${a.w}-${a.l}${a.p ? '-' + a.p : ''}</b></td><td class="num" data-v="${cp ?? -1}">${cp == null ? '—' : `<span class="${cp >= 0.6 ? 'good' : cp <= 0.4 ? 'bad' : ''}">${Math.round(cp * 100)}%</span>`}</td><td class="num" data-v="${a.cm ?? -99}">${a.cm == null ? '—' : sgn(a.cm)}</td><td class="num" data-v="${wlv(a.fav)}">${wl(a.fav)}</td><td class="num" data-v="${wlv(a.dog)}">${wl(a.dog)}</td><td class="num" data-v="${wlv(a.home)}">${wl(a.home)}</td><td class="num" data-v="${wlv(a.away)}">${wl(a.away)}</td><td data-v="${[...(a.l5 || '')].filter(c => c === 'W').length}">${seq(a.l5, 'W')}</td><td data-v="${a.st ? (a.st[0] === 'W' ? 1 : -1) * +a.st.slice(1) : 0}">${strk(a.st, 'W')}</td></tr>`; }).join('');
+    } else {
+      list.sort((a, b) => (pctOf(T[b].ats.ou.o, T[b].ats.ou.u) - pctOf(T[a].ats.ou.o, T[a].ats.ou.u)) || (T[b].ats.ou.m - T[a].ats.ou.m));
+      head = `<th>#</th><th>Team</th><th>Conf</th><th title="Overs-unders-pushes">O/U</th><th title="Share of decided games that went over">Over %</th><th title="Average points the game finished above (+) or below (−) the total">Avg vs total</th><th title="Most recent on the right">Last 5</th><th>Streak</th>`;
+      body = list.map((id, i) => { const u = T[id].ats.ou, op = pctOf(u.o, u.u); return `<tr><td class="num">${i + 1}</td><td>${nameCell(id)}</td><td>${esc((S.conf.get(id) || {}).abbr || '')}</td><td class="num" data-v="${op ?? -1}"><b>${u.o}-${u.u}${u.p ? '-' + u.p : ''}</b></td><td class="num" data-v="${op ?? -1}">${op == null ? '—' : `<span class="${op >= 0.6 ? 'good' : op <= 0.4 ? 'bad' : ''}">${Math.round(op * 100)}%</span>`}</td><td class="num" data-v="${u.m ?? -99}">${u.m == null ? '—' : sgn(u.m)}</td><td data-v="${[...(u.l5 || '')].filter(c => c === 'O').length}">${seq(u.l5, 'O')}</td><td data-v="${u.st ? (u.st[0] === 'O' ? 1 : -1) * +u.st.slice(1) : 0}">${strk(u.st, 'O')}</td></tr>`; }).join('');
+    }
+    note = `<span class="chips" style="display:inline-flex;margin-right:8px">Min games: ${[1, 3, 5, 8].map(n => `<button class="btn sm ${minG === n ? 'on' : ''}" data-atsmin="${n}">${n}</button>`).join('')}</span>` +
+      (isA ? 'Sorted by cover %, best first — click Cover % again (or Avg vs spread) to flip it and see the worst. ' : 'Sorted by over %, most overs first — click Over % again to see the best under teams. ') +
+      esc(S.ratings.atsNote || 'Lines are the last pregame line saved before tip.') + ' Small samples swing a lot this early — a 5-0 ATS start is often luck.';
+  }
   if (tab === 'style') return renderStyleMap(m, T, rows, confs, cf, q);
-  const tabs = [['ratings', 'Ratings'], ['clutch', 'Clutch'], ['half', 'Halftime adjusters'], ['ff', 'Four Factors'], ['trans', 'Transition'], ['style', 'Style map']].map(([k, l]) => `<button class="btn sm ${tab === k ? 'on' : ''}" data-ranktab="${k}">${l}</button>`).join('');
+  const tabs = [['ratings', 'Ratings'], ['ats', 'Against the spread'], ['ou', 'Over/Under'], ['clutch', 'Clutch'], ['half', 'Halftime adjusters'], ['ff', 'Four Factors'], ['trans', 'Transition'], ['style', 'Style map']].map(([k, l]) => `<button class="btn sm ${tab === k ? 'on' : ''}" data-ranktab="${k}">${l}</button>`).join('');
   m.innerHTML = `<div class="section"><h3>Hoops Lab Top 25 <small>— opponent-adjusted ratings · ${S.ratings.games} D1 games · ${esc(S.ratings.updatedText || '')}</small></h3>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;align-items:center"><div class="chips">${tabs}</div><input type="text" id="rankQ" placeholder="Search team…" value="${esc(S.rankQ || '')}"><select id="rankConf"><option value="">All conferences</option>${confs.map(c => `<option ${c === cf ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
     <div class="tw"><table><thead><tr>${head}</tr></thead><tbody>${body || `<tr><td colspan="10" class="na">No data yet — this fills in as the collector logs games.</td></tr>`}</tbody></table></div>
@@ -2687,7 +2707,7 @@ function renderStyleMap(m, T, rows, confs, cf, q){
     return `<circle class="sm-dot" data-team="${id}" cx="${X(gx(id)).toFixed(1)}" cy="${Y(gy(id)).toFixed(1)}" r="${cls === 'hi' || r.rk <= 25 ? 5 : 4}" fill="${fill}" stroke="#1a1a19" stroke-width="2" style="cursor:pointer" data-tip="${esc(`#${r.rk} ${n.name} · off ${r.o.toFixed(1)} · def ${r.d.toFixed(1)} · tempo ${r.t.toFixed(1)}`)}"></circle>`; };
   const base = ids.filter(id => !hiSet.has(id) && T[id].rk > 25).map(id => dot(id, '')).join('') + ids.filter(id => !hiSet.has(id) && T[id].rk <= 25).map(id => dot(id, '')).join('') + [...hiSet].map(id => dot(id, 'hi')).join('');
   const labels = [...ids.filter(id => T[id].rk <= 10), ...[...hiSet].slice(0, 20)].map(id => `<text x="${X(gx(id)) + 7}" y="${Y(gy(id)) + 4}" fill="#f0efec" font-size="10.5" pointer-events="none">${esc((teamName(id) || {}).abbr || '')}</text>`).join('');
-  const tabs = [['ratings', 'Ratings'], ['clutch', 'Clutch'], ['half', 'Halftime adjusters'], ['ff', 'Four Factors'], ['trans', 'Transition'], ['style', 'Style map']].map(([k, l]) => `<button class="btn sm ${k === 'style' ? 'on' : ''}" data-ranktab="${k}">${l}</button>`).join('');
+  const tabs = [['ratings', 'Ratings'], ['ats', 'Against the spread'], ['ou', 'Over/Under'], ['clutch', 'Clutch'], ['half', 'Halftime adjusters'], ['ff', 'Four Factors'], ['trans', 'Transition'], ['style', 'Style map']].map(([k, l]) => `<button class="btn sm ${k === 'style' ? 'on' : ''}" data-ranktab="${k}">${l}</button>`).join('');
   m.innerHTML = `<div class="section"><h3>Style map <small>— every D1 team · opponent-adjusted · ${esc(S.ratings.updatedText || '')}</small></h3>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;align-items:center"><div class="chips">${tabs}</div>
       <select id="styleMode"><option value="off" ${mode === 'off' ? 'selected' : ''}>Tempo vs offense</option><option value="def" ${mode === 'def' ? 'selected' : ''}>Tempo vs defense</option><option value="od" ${mode === 'od' ? 'selected' : ''}>Offense vs defense</option></select>
@@ -3141,6 +3161,7 @@ document.addEventListener('click', e => {
   const bm = t.closest('[data-boxmode]'); if (bm){ S.boxMode = bm.dataset.boxmode; renderDetail(); return; }
   const fm = t.closest('[data-ffmode]'); if (fm){ S.ffMode = fm.dataset.ffmode; renderRank(); return; }
   const rt = t.closest('[data-ranktab]'); if (rt){ S.rankTab = rt.dataset.ranktab; renderRank(); return; }
+  const am = t.closest('[data-atsmin]'); if (am){ S.atsMin = +am.dataset.atsmin; renderRank(); return; }
   const cv = t.closest('[data-cv]'); if (cv){ S.cardView = cv.dataset.cv; try { localStorage.setItem('hl.cardView', S.cardView); } catch {} syncCv(); renderBoard(); if (S.cardView === 'stats') refreshSummaries(); return; }
   const st = t.closest('[data-st]'); if (st){ S.filter.st = st.dataset.st; document.querySelectorAll('[data-st]').forEach(b => b.classList.toggle('on', b === st)); renderBoard(); return; }
   const v = t.closest('[data-view]'); if (v){ setView(v.dataset.view); return; }
