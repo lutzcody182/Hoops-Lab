@@ -1,11 +1,16 @@
 # Hoops Lab background collector: saves scores, lines, projections and results for every D1 game.
-# Runs every 5 minutes from about 10am to 3am Eastern (started by the Cloudflare Worker; GitHub's own schedule below is a backup).
+# Main run: every morning around 3am Eastern. Daytime runs are best-effort (GitHub skips many of them).
 # History is saved to the "data" branch.
 name: Hoops Lab collector
 
 on:
   schedule:
-    - cron: '*/5 0-7,15-23 * * *'
+    # Daily update at about 3am Eastern: finishes last night's games and refreshes the ATS / over-under leaderboards.
+    # GitHub runs on UTC, so two times cover both standard time (08:03 UTC) and daylight time (07:03 UTC).
+    - cron: '3 7 * * *'
+    - cron: '3 8 * * *'
+    # Best-effort daytime runs (GitHub often skips these; the 3am run catches anything missed)
+    - cron: '*/5 0-6,15-23 * * *'
   workflow_dispatch:
 
 permissions:
@@ -71,7 +76,8 @@ jobs:
           const etDate = d => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
           const etHour = +new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', hour12: false }).format(new Date()) % 24;
           const today = etDate(new Date());
-          const daysToRun = etHour < 7 ? [etDate(new Date(Date.now() - 86400e3)), today] : [today];
+          // Always re-check yesterday too: the daily 3am run (or a late GitHub run) still finishes last night's games
+          const daysToRun = [etDate(new Date(Date.now() - 86400e3)), today];
           const forced = env('RUN_DATE'); if (forced) daysToRun.splice(0, daysToRun.length, forced);
 
           const CPS = [['Pregame', 0], ['Halftime', 1200], ['10:00 left', 1800], ['5:00 left', 2100], ['2:00 left', 2280]];
@@ -160,9 +166,29 @@ jobs:
             try { const ps = H.possSegments(det, g); if (ps) tr = ps; } catch {}
             try { const sh = H.shotBinCounts(det.plays, g.home.id), sa = H.shotBinCounts(det.plays, g.away.id); if (Object.keys(sh).length || Object.keys(sa).length) sq = { h: sh, a: sa }; } catch {}
             LOG.games.push({ gid: g.gid, day, h: g.home.id, a: g.away.id, hs: g.home.score, as: g.away.score, hp: +hp.toFixed(1), ap: +ap.toFixed(1), n: g.neutral ? 1 : 0, ot: g.period > 2 ? g.period - 2 : 0,
-              h1: [g.home.lines[0] ?? null, g.away.lines[0] ?? null], h2: [g.home.lines[1] ?? null, g.away.lines[1] ?? null], bh: box(det.totH), ba: box(det.totA), cl, gt, tr, sq });
+              h1: [g.home.lines[0] ?? null, g.away.lines[0] ?? null], h2: [g.home.lines[1] ?? null, g.away.lines[1] ?? null], bh: box(det.totH), ba: box(det.totA), cl, gt, tr, sq, ln: lnFrom(det) });
             try { addPlayers(g, det); } catch (e){ status.errors.push('players ' + g.gid + ': ' + e.message); }
             ids.add(g.gid);
+          }
+          // ESPN's closing line for a finished game (pickcenter on the game summary, usually DraftKings)
+          function lnFrom(det){ const o = (det && det.pick || []).find(l => l && (l.homeSpread != null || l.total != null)); return o ? { sp: o.homeSpread ?? null, t: o.total ?? null, b: o.book || null } : null; }
+          // Fill in closing lines for logged games that never got one (the collector missed them before tip)
+          async function backfillLines(budget = 80){
+            const have = new Set(perf.filter(r => { const c = r.cps && r.cps.Pregame; return (c && (c.lineSpread != null || c.lineTotal != null)) || (r.pregameLine && (r.pregameLine.homeSpread != null || r.pregameLine.total != null)); }).map(r => r.gid));
+            const D1s = new Set(S.conf.keys());
+            const todo = LOG.games.filter(x => x.ln === undefined && !have.has(x.gid) && (x.lnTry || 0) < 2 && (!D1s.size || D1s.has(String(x.h)) || D1s.has(String(x.a))))
+              .sort((a, b) => (D1s.has(String(b.h)) && D1s.has(String(b.a))) - (D1s.has(String(a.h)) && D1s.has(String(a.a))) || (a.day < b.day ? 1 : -1)).slice(0, budget);
+            let found = 0;
+            for (let i = 0; i < todo.length; i += 10){
+              await Promise.all(todo.slice(i, i + 10).map(async x => {
+                const had = S.games.has(x.gid);
+                if (!had) S.games.set(x.gid, { gid: x.gid, status: 'post', home: { id: String(x.h), abbr: '', lines: [] }, away: { id: String(x.a), abbr: '', lines: [] } });
+                try { const det = await H.fetchSummary(x.gid); const ln = lnFrom(det); if (ln){ x.ln = ln; found++; } else x.lnTry = (x.lnTry || 0) + 1; }
+                catch { x.lnTry = (x.lnTry || 0) + 1; }
+                if (!had){ S.games.delete(x.gid); S.details.delete(x.gid); }
+              }));
+            }
+            status.linesBackfilled = found;
           }
           async function backfillLog(LOG, ids){
             const season = LOG.season; let budget = 70, dates = 0;
@@ -549,14 +575,17 @@ jobs:
 
           /* ---------- ATS + over/under records per team, from the last pregame line saved before tip (ESPN) ---------- */
           function addATS(ratings){
-            const byG = new Map(LOG.games.map(x => [x.gid, x])), T = ratings.teams, out = {};
-            const rows = perf.slice().sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
-            for (const r of rows){
-              const x = byG.get(r.gid); if (!x || r.h == null || r.a == null) continue;
-              const c = r.cps && r.cps.Pregame, pl = r.pregameLine || {};
-              const sp = c && c.lineSpread != null ? c.lineSpread : pl.homeSpread, tl = c && c.lineTotal != null ? c.lineTotal : pl.total;
+            const byP = new Map(perf.map(r => [r.gid, r])), T = ratings.teams, out = {};
+            const rows = LOG.games.slice().sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
+            for (const x of rows){
+              if (x.hs == null || x.as == null) continue;
+              // line: ESPN's closing line saved with the game; otherwise the last pregame line the collector saw
+              const r = byP.get(x.gid), c = r && r.cps && r.cps.Pregame, pl = (r && r.pregameLine) || {};
+              let sp = x.ln ? x.ln.sp : null, tl = x.ln ? x.ln.t : null;
+              if (sp == null) sp = c && c.lineSpread != null ? c.lineSpread : pl.homeSpread ?? null;
+              if (tl == null) tl = c && c.lineTotal != null ? c.lineTotal : pl.total ?? null;
               if (sp == null && tl == null) continue;
-              const mar = r.h - r.a, tot = r.h + r.a;
+              const mar = x.hs - x.as, tot = x.hs + x.as;
               for (const side of ['h', 'a']){
                 const id = String(side === 'h' ? x.h : x.a); if (!T[id]) continue; // D1 teams only
                 const o = out[id] = out[id] || { g: 0, w: 0, l: 0, p: 0, cm: 0, fav: [0, 0], dog: [0, 0], home: [0, 0], away: [0, 0], seq: '', o: 0, u: 0, op: 0, tm: 0, ouSeq: '', ng: 0 };
@@ -573,7 +602,7 @@ jobs:
               T[id].ats = { g: o.g, w: o.w, l: o.l, p: o.p, cm: o.g ? +(o.cm / o.g).toFixed(1) : null, fav: o.fav, dog: o.dog, home: o.home, away: o.away, l5: o.seq.slice(-5), st: streak(o.seq),
                 ou: { g: o.ng, o: o.o, u: o.u, p: o.op, m: o.ng ? +(o.tm / o.ng).toFixed(1) : null, l5: o.ouSeq.slice(-5), st: streak(o.ouSeq) } };
             }
-            ratings.atsNote = 'Lines are the last pregame line saved before tip (ESPN, usually DraftKings), for games the collector tracked.';
+            ratings.atsNote = 'Lines are ESPN’s closing line for each game (usually DraftKings). Updated every morning around 3am Eastern.';
           }
 
           let LOG, LOG_IDS;
@@ -613,6 +642,10 @@ jobs:
             addATS(ratings); // season ATS + over/under records for every team (Top 25 → ATS / Over-Under tabs)
             writeJ('ratings.json', ratings);
             for (const d of daysToRun) await runDay(d);
+            // last night's finals are now in the log: fill missing closing lines, then refresh the ATS / over-under leaderboards
+            S.games.clear(); S.details.clear();
+            try { await backfillLines(250); } catch (e){ status.errors.push('line backfill: ' + e.message); }
+            addATS(ratings); writeJ('ratings.json', ratings);
             writeJ('log.json', LOG); writeJ('state.json', STATE);
             computeImpacts(); PLAYERS.updated = Date.now(); writeJ('players.json', PLAYERS);
             writeJ('perf.json', perf);
