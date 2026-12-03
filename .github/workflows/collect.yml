@@ -172,12 +172,13 @@ jobs:
           }
           // ESPN's closing line for a finished game (pickcenter on the game summary, usually DraftKings)
           function lnFrom(det){ const o = (det && det.pick || []).find(l => l && (l.homeSpread != null || l.total != null)); return o ? { sp: o.homeSpread ?? null, t: o.total ?? null, b: o.book || null } : null; }
-          // Fill in closing lines for logged games that never got one (the collector missed them before tip)
+          // Save ESPN's closing line on every logged game (the same line the team pages show), so the ATS / over-under
+          // leaderboards and the team pages always agree. Games with no line at all go first, then the rest.
           async function backfillLines(budget = 80){
             const have = new Set(perf.filter(r => { const c = r.cps && r.cps.Pregame; return (c && (c.lineSpread != null || c.lineTotal != null)) || (r.pregameLine && (r.pregameLine.homeSpread != null || r.pregameLine.total != null)); }).map(r => r.gid));
-            const D1s = new Set(S.conf.keys());
-            const todo = LOG.games.filter(x => x.ln === undefined && !have.has(x.gid) && (x.lnTry || 0) < 2 && (!D1s.size || D1s.has(String(x.h)) || D1s.has(String(x.a))))
-              .sort((a, b) => (D1s.has(String(b.h)) && D1s.has(String(b.a))) - (D1s.has(String(a.h)) && D1s.has(String(a.a))) || (a.day < b.day ? 1 : -1)).slice(0, budget);
+            const D1s = new Set(S.conf.keys()), both = x => D1s.has(String(x.h)) && D1s.has(String(x.a));
+            const todo = LOG.games.filter(x => x.ln === undefined && (x.lnTry || 0) < 2 && (!D1s.size || D1s.has(String(x.h)) || D1s.has(String(x.a))))
+              .sort((a, b) => (have.has(a.gid) - have.has(b.gid)) || (both(b) - both(a)) || (a.day < b.day ? 1 : -1)).slice(0, budget);
             let found = 0;
             for (let i = 0; i < todo.length; i += 10){
               await Promise.all(todo.slice(i, i + 10).map(async x => {
@@ -644,7 +645,7 @@ jobs:
             for (const d of daysToRun) await runDay(d);
             // last night's finals are now in the log: fill missing closing lines, then refresh the ATS / over-under leaderboards
             S.games.clear(); S.details.clear();
-            try { await backfillLines(250); } catch (e){ status.errors.push('line backfill: ' + e.message); }
+            try { await backfillLines(400); } catch (e){ status.errors.push('line backfill: ' + e.message); }
             addATS(ratings); writeJ('ratings.json', ratings);
             writeJ('log.json', LOG); writeJ('state.json', STATE);
             computeImpacts(); PLAYERS.updated = Date.now(); writeJ('players.json', PLAYERS);
