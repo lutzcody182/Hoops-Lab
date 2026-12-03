@@ -1,5 +1,6 @@
 # Hoops Lab background collector: saves scores, lines, projections and results for every D1 game.
-# Runs every 5 minutes from about 10am to 3am Eastern. History is saved to the "data" branch.
+# Runs every 5 minutes from about 10am to 3am Eastern (started by the Cloudflare Worker; GitHub's own schedule below is a backup).
+# History is saved to the "data" branch.
 name: Hoops Lab collector
 
 on:
@@ -35,16 +36,12 @@ jobs:
 
       - name: Collect games, lines and projections
         env:
-          ODDS_PROXY_URL: ${{ vars.ODDS_PROXY_URL }}
           PREFERRED_BOOK: ${{ vars.PREFERRED_BOOK }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           ALERT_TOTAL_EDGE: ${{ vars.ALERT_TOTAL_EDGE }}
           ALERT_SPREAD_EDGE: ${{ vars.ALERT_SPREAD_EDGE }}
           ALERT_MIN_PROB: ${{ vars.ALERT_MIN_PROB }}
           ALERT_PREGAME: ${{ vars.ALERT_PREGAME }}
-          ODDS_LIVE_EVERY_MIN: ${{ vars.ODDS_LIVE_EVERY_MIN }}
-          ODDS_PREGAME_EVERY_MIN: ${{ vars.ODDS_PREGAME_EVERY_MIN }}
-          FIRST_HALF_DAILY_CAP: ${{ vars.FIRST_HALF_DAILY_CAP }}
           DASHBOARD_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
         run: |
           cat > /tmp/collector.js <<'HOOPS_EOF'
@@ -313,7 +310,7 @@ jobs:
             // Box scores + play-by-play for live games and games that just went final
             await Promise.all([...live, ...finishing].map(g => H.fetchSummary(g.gid).catch(e => status.errors.push(`summary ${g.gid}: ${e.message}`))));
             // Sportsbook lines from your Cloudflare Worker (only when games are live or about to start)
-            const proxy = env('ODDS_PROXY_URL');
+            const proxy = null; // The Odds API is turned off — no sportsbook-feed or first-half-line pulls (lines come from ESPN)
             // Odds pulls: every ODDS_LIVE_EVERY_MIN (default 10) while games are live, every ODDS_PREGAME_EVERY_MIN (default 60) otherwise
             const everyMin = live.length ? numEnv('ODDS_LIVE_EVERY_MIN', 10) : numEnv('ODDS_PREGAME_EVERY_MIN', 60);
             if (proxy) S.settings.proxy = proxy;
@@ -440,8 +437,12 @@ jobs:
               const w = den ? Math.max(0.5, Math.min(0.95, num/den)) : H.CAL_DEFAULTS.mktW; C.mktW = { value: +w.toFixed(3), n: pr.length, use: pr.length >= 150, def: H.CAL_DEFAULTS.mktW }; }
             // 6) pregame total bias and 7) spread of outcomes (sim too wide/narrow), D1 games with a line only
             const pl = perf.filter(r => r.d1 !== false && r.cps && r.cps.Pregame && r.cps.Pregame.lineSpread != null && r.cps.Pregame.projT != null);
-            if (pl.length){ const raw = pl.map(r => (r.cps.Pregame.projT - (r.cps.Pregame.ta || 0)) - (r.h + r.a)); const b = mean(raw), sh = pl.length/(pl.length + 100);
-              C.totAdj = { value: +Math.max(-6, Math.min(6, -b*sh)).toFixed(2), raw: +(-b).toFixed(2), n: pl.length, use: pl.length >= 150, def: 0 }; }
+            // Measured against the betting LINE, not final scores: it removes the model's own lean vs the market (e.g. extra points from the
+            // simulation) without chasing the market's week-to-week misses (overs or unders running hot). Last 400 games, so it can drift.
+            const plT = pl.filter(r => r.cps.Pregame.lineTotal != null).slice(-400);
+            if (plT.length){ const raw = plT.map(r => (r.cps.Pregame.projT - (r.cps.Pregame.ta || 0)) - r.cps.Pregame.lineTotal); const b = mean(raw), sh = plT.length/(plT.length + 50);
+              const vsFinal = mean(plT.map(r => r.cps.Pregame.lineTotal - (r.h + r.a)));
+              C.totAdj = { value: +Math.max(-6, Math.min(6, -b*sh)).toFixed(2), raw: +(-b).toFixed(2), n: plT.length, use: plT.length >= 150, def: 0, method: 'vs line', lineVsFinal: +vsFinal.toFixed(2) }; }
             const inv = p => { let lo = -6, hi = 6; for (let i = 0; i < 60; i++){ const m = (lo + hi)/2; (0.5*(1 + erf(m/Math.SQRT2)) < p ? lo = m : hi = m); } return (lo + hi)/2; };
             const sds = [], res2 = [];
             for (const r of pl){ const c = r.cps.Pregame; if (c.pHome == null || c.pHome < 0.03 || c.pHome > 0.97 || Math.abs(c.projM) < 1) continue; const z = inv(c.pHome); if (Math.abs(z) < 0.08) continue;
