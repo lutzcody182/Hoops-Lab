@@ -604,6 +604,21 @@ jobs:
                 ou: { g: o.ng, o: o.o, u: o.u, p: o.op, m: o.ng ? +(o.tm / o.ng).toFixed(1) : null, l5: o.ouSeq.slice(-5), st: streak(o.ouSeq) } };
             }
             ratings.atsNote = 'Lines are ESPN’s closing line for each game (usually DraftKings). Updated every morning around 3am Eastern.';
+            addPockets(ratings);
+          }
+          /* Totals "pockets" to monitor: model's pregame total vs DraftKings' closing total (D1 vs D1). Bet = the model's side. */
+          function addPockets(ratings){
+            const T = ratings.teams, byP = new Map(perf.map(r => [r.gid, r]));
+            const P = { gap5: { w: 0, l: 0, p: 0 }, low140: { w: 0, l: 0, p: 0 }, any3: { w: 0, l: 0, p: 0 } };
+            for (const x of LOG.games){
+              if (!x.ln || x.ln.t == null || x.hs == null || !T[String(x.h)] || !T[String(x.a)]) continue;
+              const r = byP.get(x.gid), c = r && r.cps && r.cps.Pregame; if (!c || c.projT == null) continue;
+              const edge = c.projT - x.ln.t, res = (x.hs + x.as) - x.ln.t, k = res === 0 ? 'p' : Math.sign(edge) === Math.sign(res) ? 'w' : 'l';
+              if (Math.abs(edge) > 5) P.gap5[k]++;
+              if (Math.abs(edge) > 3 && x.ln.t < 140) P.low140[k]++;
+              if (Math.abs(edge) > 3) P.any3[k]++;
+            }
+            ratings.pockets = Object.assign(P, { updated: Date.now() });
           }
 
           let LOG, LOG_IDS;
