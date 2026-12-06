@@ -1958,7 +1958,7 @@ function renderDays(){
    ========================================================================= */
 const TABS = [['preview','Preview'],['overview','Projection'],['box','Box score'],['team','Team stats'],['halves','Halves'],['lineups','Lineups'],['shots','Shot chart'],['pace','Pace & possessions'],['luck','Adjusted luck'],['odds','Betting lines'],['timeline','Timeline & win prob']];
 async function openGame(gid){
-  S.open = gid; S.openTab = S.openTab || 'overview'; S.detailHist = null;
+  S.open = gid; S.openTab = S.openTab || 'overview'; S.detailHist = null; navPush();
   document.getElementById('overlay').classList.add('open'); document.body.style.overflow = 'hidden';
   renderDetail();
   const g = S.games.get(gid);
@@ -1967,7 +1967,9 @@ async function openGame(gid){
   S.detailHist = await gameHistory(gid);
   renderDetail();
 }
-function closeGame(){ S.open = null; document.getElementById('overlay').classList.remove('open'); document.body.style.overflow = ''; }
+function closeGame(silent){ const was = S.open; S.open = null; document.getElementById('overlay').classList.remove('open'); document.body.style.overflow = '';
+  // closing with the Close button / Esc / clicking outside: step back past the game's history entry (same as pressing Back)
+  if (was && !silent && !Nav.applying){ const st = history.state; if (st && st.g === was && st.pushed) history.back(); else try { history.replaceState(navState(), '', navHash(navState())); } catch {} } }
 function renderDetail(){
   if (!S.open) return; const g = S.games.get(S.open); const P = document.getElementById('panel');
   if (!g){ P.innerHTML = `<div class="phead"><button class="btn sm close" data-closegame>Close</button>Game not on the loaded date.</div>`; return; }
@@ -2814,7 +2816,7 @@ function makeSortable(table, key){
 /* =========================================================================
    TEAM PAGES: schedule with results against the spread and over/under
    ========================================================================= */
-function openTeam(id){ S.teamView = id; setView('team'); }
+function openTeam(id){ S.teamView = String(id); setView('team'); }
 async function closingLine(ev, homeAbbr, awayAbbr, completed){
   const key = 'hl.close.' + ev; if (completed){ const c = lsGet(key, 60*86400e3); if (c !== undefined) return c; }
   try { const j = await Net.get(`${ESPN}/summary?event=${ev}`, { timeout: 15000, ttl: 10*60e3 });
@@ -3163,7 +3165,7 @@ document.addEventListener('click', e => {
   const tcl = t.closest('[data-closetoast]'); if (tcl){ tcl.closest('.toast').remove(); return; }
   if (t.id === 'betModal' || t.closest('[data-closebet]')){ document.getElementById('betModal').classList.remove('open'); return; }
   const ss = t.closest('[data-shotside]'); if (ss){ S.shotSide = ss.dataset.shotside; renderDetail(); return; }
-  const pl = t.closest('[data-player]'); if (pl){ e.stopPropagation(); closeGame(); openPlayer(pl.dataset.player, pl.dataset.pteam, pl.dataset.pname); return; }
+  const pl = t.closest('[data-player]'); if (pl){ e.stopPropagation(); closeGame(true); openPlayer(pl.dataset.player, pl.dataset.pteam, pl.dataset.pname); return; }
   const bm = t.closest('[data-boxmode]'); if (bm){ S.boxMode = bm.dataset.boxmode; renderDetail(); return; }
   const fm = t.closest('[data-ffmode]'); if (fm){ S.ffMode = fm.dataset.ffmode; renderRank(); return; }
   const rt = t.closest('[data-ranktab]'); if (rt){ S.rankTab = rt.dataset.ranktab; renderRank(); return; }
@@ -3171,7 +3173,7 @@ document.addEventListener('click', e => {
   const cv = t.closest('[data-cv]'); if (cv){ S.cardView = cv.dataset.cv; try { localStorage.setItem('hl.cardView', S.cardView); } catch {} syncCv(); renderBoard(); if (S.cardView === 'stats') refreshSummaries(); return; }
   const st = t.closest('[data-st]'); if (st){ S.filter.st = st.dataset.st; document.querySelectorAll('[data-st]').forEach(b => b.classList.toggle('on', b === st)); renderBoard(); return; }
   const v = t.closest('[data-view]'); if (v){ setView(v.dataset.view); return; }
-  const tl = t.closest('[data-team]'); if (tl){ e.stopPropagation(); closeGame(); openTeam(tl.dataset.team); return; }
+  const tl = t.closest('[data-team]'); if (tl){ e.stopPropagation(); closeGame(true); openTeam(tl.dataset.team); return; }
   const fi = t.closest('[data-fgid]'); if (fi){ openGame(fi.dataset.fgid); return; }
   const hist = t.closest('[data-hist]'); if (hist){ const gid = hist.dataset.hist, dd = hist.dataset.day; setView('board');
     (dd && dd !== S.date ? loadDate(dd) : Promise.resolve()).then(() => { S.openTab = 'timeline'; openGame(gid); }); return; }
@@ -3180,10 +3182,37 @@ document.addEventListener('click', e => {
 });
 function syncCv(){ document.querySelectorAll('[data-cv]').forEach(b => b.classList.toggle('on', b.dataset.cv === S.cardView)); }
 syncCv();
+/* ---------- Back / Forward button support: every page, team, player and open game gets its own history entry ---------- */
+const Nav = { applying: false };
+function navState(){ return { v: S.view || 'board', t: S.view === 'team' ? String(S.teamView) : null, p: S.view === 'player' ? S.playerView : null, g: S.open || null }; }
+function navHash(st){ const q = []; if (st.v && st.v !== 'board' && st.v !== 'team' && st.v !== 'player') q.push('view=' + st.v);
+  if (st.t) q.push('team=' + encodeURIComponent(st.t)); if (st.p) q.push('player=' + encodeURIComponent(st.p.id) + (st.p.team ? '&pteam=' + encodeURIComponent(st.p.team) : '')); if (st.g) q.push('game=' + st.g);
+  return q.length ? '#' + q.join('&') : location.pathname + location.search; }
+function navPush(){
+  if (Nav.applying) return; const st = navState(), cur = history.state || {};
+  if (cur.v === st.v && cur.t === st.t && cur.g === st.g && JSON.stringify(cur.p || null) === JSON.stringify(st.p || null)) return;
+  try { history.replaceState(Object.assign({}, cur, { y: window.scrollY }), ''); history.pushState(Object.assign(st, { pushed: true }), '', navHash(st)); } catch {}
+}
+function navFromHash(){ const h = new URLSearchParams(location.hash.slice(1)); const st = { v: h.get('view') || 'board', t: null, p: null, g: null };
+  if (h.get('team')) { st.v = 'team'; st.t = h.get('team'); } else if (h.get('player')) { st.v = 'player'; st.p = { id: h.get('player'), team: h.get('pteam') || '', name: '' }; }
+  if (h.get('game')) st.g = h.get('game'); return st; }
+function navApply(st){
+  Nav.applying = true;
+  try {
+    if (!st.g && S.open) closeGame(true);
+    if (st.t) S.teamView = st.t; if (st.p) S.playerView = st.p;
+    const v = st.v || 'board'; if (v !== S.view || v === 'team' || v === 'player') setView(v);
+    if (st.g && S.open !== st.g && S.games.has(st.g)) openGame(st.g);
+  } finally { Nav.applying = false; }
+  if (st.y) setTimeout(() => window.scrollTo(0, st.y), 60);
+}
+window.addEventListener('popstate', e => navApply(e.state || navFromHash()));
+
 function setView(v){
   S.view = v; document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === (v === 'team' || v === 'player' ? 'rank' : v)));
   document.getElementById('filters').style.display = S.view === 'board' ? '' : 'none';
   document.getElementById('days').style.display = S.view === 'board' || S.view === 'lead' ? '' : 'none';
+  navPush(); // before rendering, so the page we came from keeps its scroll position
   if (v === 'board') renderBoard(); else if (v === 'perf') renderPerf(); else if (v === 'rank') renderRank(); else if (v === 'lead') renderLead(); else if (v === 'player') renderPlayer(); else if (v === 'bets') renderBets(); else if (v === 'team') renderTeam();
   window.scrollTo(0, 0);
 }
@@ -3222,6 +3251,8 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden){ ref
   await DB.open();
   const qd = new URLSearchParams(location.search).get('date');
   await loadDate(qd && /^\d{4}-\d{2}-\d{2}$/.test(qd) ? qd : todayStr());
+  { const st = navFromHash(); try { history.replaceState({ v: 'board', t: null, p: null, g: null }, '', location.pathname + location.search); } catch {}
+    if (st.v !== 'board' || st.g){ if (st.t) S.teamView = st.t; if (st.p) S.playerView = st.p; if (st.v !== 'board') setView(st.v); if (st.g && S.games.has(st.g)) openGame(st.g); } }
   schedule(); updateBetsNav(); refreshBetGames().catch(() => {});
 })();
 </script>
