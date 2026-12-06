@@ -426,7 +426,8 @@ async function syncServer(){
   const srvGetV = async f => { try { return await Net.get(SRV.base + f + '?v=' + ver, { ttl: 6*3600e3, timeout: 15000 }); } catch { return null; } };
   const [rt, D, cb, sm] = await Promise.all([srvGetV('ratings.json'), loadServerDay(S.date), srvGetV('calib.json'), srvGet('shotmodel.json', 6*3600e3)]);
   let changed = false;
-  if (cb && (!CAL.data || CAL.data.updated !== cb.updated)){ applyCalib(cb); changed = true; }
+  if (cb && (!CAL.data || CAL.data.updated !== cb.updated)){ applyCalib(cb); changed = true; try { localStorage.setItem('hl.calib', JSON.stringify(cb)); } catch {} }
+  const firstSync = !S.srvSynced; S.srvSynced = true; // learned settings + ratings are in (the totals-monitoring box waits for this)
   if (sm && sm.bins && (!S.shotModel || S.shotModel.updated !== sm.updated)){ S.shotModel = sm; changed = true; }
   S.gameCtx = S.gameCtx || new Map();
   if (D && D.games) for (const [gid, m] of Object.entries(D.games)) if (m.spot || m.avail){ S.gameCtx.set(gid, { spot: m.spot, avail: m.avail }); changed = true; }
@@ -434,6 +435,7 @@ async function syncServer(){
   if (D && D.feed){ S.feedSrv = Object.values(D.feed); changed = true; }
   if (D && D.games) for (const [gid, m] of Object.entries(D.games)){ if (m.h1Lines && m.h1Lines.length && !(S.h1Lines.get(gid) || []).length){ S.h1Lines.set(gid, m.h1Lines); changed = true; } }
   if (changed){ for (const g of S.games.values()) recompute(g); if (S.view === 'board') renderBoard(); if (S.open) renderDetail(); }
+  else if (firstSync && S.view === 'board') renderBoard();
 }
 async function loadPlayersDB(){ if (S.playersDB) return S.playersDB; const j = await srvGet('players.json', 60*60e3); if (j && j.players) S.playersDB = j; return S.playersDB || null; }
 async function gameHistory(gid){
@@ -1613,6 +1615,7 @@ function feedHtml(){
 /* Totals worth monitoring: pregame games where the model's total is far from the DraftKings (ESPN) total.
    Pockets came out of the season-to-date check on Dec 6 — interesting, not proven; the records below update daily. */
 function pocketsHtml(){
+  if (!S.srvSynced && SRV.base) return ''; // wait for the learned settings + ratings, or the list would flash games that don't really qualify
   const rows = [];
   for (const g of S.games.values()){
     if (g.status !== 'pre' || !(isD1(g.home.id) && isD1(g.away.id))) continue; // pockets were measured on D1-vs-D1 games
@@ -3288,6 +3291,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden){ ref
    BOOT
    ========================================================================= */
 (async function boot(){
+  try { const c = JSON.parse(localStorage.getItem('hl.calib') || 'null'); if (c) applyCalib(c); } catch {} // last learned settings, until the fresh copy arrives
   await DB.open();
   const qd = new URLSearchParams(location.search).get('date') || new URLSearchParams(location.hash.slice(1)).get('date');
   await loadDate(qd && /^\d{4}-\d{2}-\d{2}$/.test(qd) ? qd : todayStr());
