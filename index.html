@@ -55,6 +55,7 @@ main{padding:14px 16px 60px}
 .fi b{color:var(--text-primary)}
 .pill.upset{background:rgba(201,133,0,.22);color:#f0c060}
 .tlink{cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
+a.tlink{color:inherit}
 tr.rk25 td{font-weight:600}tr.rkline td{border-top:2px solid #55544e}
 .cv{font-weight:700}.cv.y{color:var(--good)}.cv.n{color:var(--bad)}
 .pf1{color:var(--warn);font-weight:700}.pf2{color:#ff9d6b;font-weight:800}.pf3{color:var(--bad);font-weight:800;text-decoration:line-through}
@@ -3152,6 +3153,9 @@ function schedule(){
    EVENTS
    ========================================================================= */
 document.addEventListener('click', e => {
+  { const mod = e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0;
+    const lk = e.target.closest('a.tlink[href]'); if (lk){ if (mod) return; e.preventDefault(); } // Cmd/Ctrl/Shift-click: let the browser open a new tab
+    const cd = !lk && e.target.closest('.card'); if (cd && cd.dataset.gid && (e.metaKey || e.ctrlKey)){ e.preventDefault(); window.open(gameHref(cd.dataset.gid), '_blank'); return; } }
   const t = e.target;
   const cardEl = t.closest('.card'); if (cardEl){ const gg = S.games.get(cardEl.dataset.gid); S.openTab = gg && gg.status === 'pre' ? 'preview' : (S.openTab === 'preview' ? 'overview' : S.openTab || 'overview'); openGame(cardEl.dataset.gid); return; }
   if (t.closest('[data-closegame]') || t.id === 'overlay'){ closeGame(); return; }
@@ -3186,7 +3190,7 @@ syncCv();
 const Nav = { applying: false };
 function navState(){ return { v: S.view || 'board', t: S.view === 'team' ? String(S.teamView) : null, p: S.view === 'player' ? S.playerView : null, g: S.open || null }; }
 function navHash(st){ const q = []; if (st.v && st.v !== 'board' && st.v !== 'team' && st.v !== 'player') q.push('view=' + st.v);
-  if (st.t) q.push('team=' + encodeURIComponent(st.t)); if (st.p) q.push('player=' + encodeURIComponent(st.p.id) + (st.p.team ? '&pteam=' + encodeURIComponent(st.p.team) : '')); if (st.g) q.push('game=' + st.g);
+  if (st.t) q.push('team=' + encodeURIComponent(st.t)); if (st.p) q.push('player=' + encodeURIComponent(st.p.id) + (st.p.team ? '&pteam=' + encodeURIComponent(st.p.team) : '') + (st.p.name ? '&pname=' + encodeURIComponent(st.p.name) : '')); if (st.g) q.push('game=' + st.g + '&date=' + (S.date || ''));
   return q.length ? '#' + q.join('&') : location.pathname + location.search; }
 function navPush(){
   if (Nav.applying) return; const st = navState(), cur = history.state || {};
@@ -3194,7 +3198,7 @@ function navPush(){
   try { history.replaceState(Object.assign({}, cur, { y: window.scrollY }), ''); history.pushState(Object.assign(st, { pushed: true }), '', navHash(st)); } catch {}
 }
 function navFromHash(){ const h = new URLSearchParams(location.hash.slice(1)); const st = { v: h.get('view') || 'board', t: null, p: null, g: null };
-  if (h.get('team')) { st.v = 'team'; st.t = h.get('team'); } else if (h.get('player')) { st.v = 'player'; st.p = { id: h.get('player'), team: h.get('pteam') || '', name: '' }; }
+  if (h.get('team')) { st.v = 'team'; st.t = h.get('team'); } else if (h.get('player')) { st.v = 'player'; st.p = { id: h.get('player'), team: h.get('pteam') || '', name: h.get('pname') || '' }; }
   if (h.get('game')) st.g = h.get('game'); return st; }
 function navApply(st){
   Nav.applying = true;
@@ -3207,6 +3211,18 @@ function navApply(st){
   if (st.y) setTimeout(() => window.scrollTo(0, st.y), 60);
 }
 window.addEventListener('popstate', e => navApply(e.state || navFromHash()));
+function linkHref(el){ const d = el.dataset;
+  if (d.team) return '#team=' + encodeURIComponent(d.team);
+  if (d.player) return '#player=' + encodeURIComponent(d.player) + (d.pteam ? '&pteam=' + encodeURIComponent(d.pteam) : '') + (d.pname ? '&pname=' + encodeURIComponent(d.pname) : '');
+  return null; }
+function linkify(root){ (root.querySelectorAll ? root : document).querySelectorAll('span.tlink[data-team], span.tlink[data-player]').forEach(sp => {
+  const href = linkHref(sp); if (!href) return; const a = document.createElement('a');
+  for (const at of sp.attributes) a.setAttribute(at.name, at.value); a.setAttribute('href', href); while (sp.firstChild) a.appendChild(sp.firstChild); sp.replaceWith(a); }); }
+new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1){ if (n.matches && n.matches('span.tlink')) linkify(n.parentNode || document); else linkify(n); } })
+  .observe(document.body, { childList: true, subtree: true });
+function gameHref(gid){ return location.pathname + '#game=' + gid + '&date=' + (S.date || ''); }
+// middle-click on a game card opens the game in a new tab (team/player links are real links, so the browser handles those)
+document.addEventListener('auxclick', e => { if (e.button !== 1) return; const c = e.target.closest('.card'); if (c && c.dataset.gid && !e.target.closest('a[href]')){ e.preventDefault(); window.open(gameHref(c.dataset.gid), '_blank'); } });
 
 function setView(v){
   S.view = v; document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === (v === 'team' || v === 'player' ? 'rank' : v)));
@@ -3249,7 +3265,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden){ ref
    ========================================================================= */
 (async function boot(){
   await DB.open();
-  const qd = new URLSearchParams(location.search).get('date');
+  const qd = new URLSearchParams(location.search).get('date') || new URLSearchParams(location.hash.slice(1)).get('date');
   await loadDate(qd && /^\d{4}-\d{2}-\d{2}$/.test(qd) ? qd : todayStr());
   { const st = navFromHash(); try { history.replaceState({ v: 'board', t: null, p: null, g: null }, '', location.pathname + location.search); } catch {}
     if (st.v !== 'board' || st.g){ if (st.t) S.teamView = st.t; if (st.p) S.playerView = st.p; if (st.v !== 'board') setView(st.v); if (st.g && S.games.has(st.g)) openGame(st.g); } }
