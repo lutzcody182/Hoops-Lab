@@ -288,27 +288,6 @@ tr.tot td{border-top:1px solid rgba(255,255,255,.18)}
     <button class="btn" id="exportData">Export history (JSON)</button>
     <button class="btn" id="clearData">Clear stored history</button>
   </div>
-  <details id="cbdBox" style="margin-top:14px"><summary style="cursor:pointer"><b>Bart Torvik data — get a free cbbdata key</b></summary>
-    <p class="note">cbbdata.com is a free service that serves Bart Torvik’s data. Hoops Lab’s collector uses your key once a day to download it.
-      What you type here goes straight from your browser to cbbdata.com — Hoops Lab never stores it.</p>
-    <label>Username</label><input type="text" id="cbdUser" autocomplete="username">
-    <label>Email (only needed to create the account)</label><input type="email" id="cbdEmail" autocomplete="email">
-    <label>Password</label><input type="password" id="cbdPw" autocomplete="new-password">
-    <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
-      <button class="btn" id="cbdRegister" type="button">1 · Create account</button>
-      <button class="btn on" id="cbdLogin" type="button">2 · Get my key</button>
-    </div>
-    <div id="cbdMsg" class="note" style="margin-top:8px"></div>
-    <div id="cbdKeyBox" style="display:none;margin-top:6px">
-      <label>Your key — copy it, then save it on GitHub (steps below)</label>
-      <div style="display:flex;gap:6px"><input type="text" id="cbdKey" readonly style="flex:1"><button class="btn sm" id="cbdCopy" type="button">Copy</button></div>
-      <ol class="note" style="margin:6px 0 0 18px;padding:0">
-        <li>On GitHub open your Hoops-Lab repo → <b>Settings</b> → <b>Secrets and variables</b> → <b>Actions</b>.</li>
-        <li>Click <b>New repository secret</b>. Name: <b>CBD_API_KEY</b>. Secret: paste the key. Click <b>Add secret</b>.</li>
-        <li>Then <b>Actions</b> → <b>Hoops Lab collector</b> → <b>Run workflow</b>. Torvik data downloads on that run, then once every morning.</li>
-      </ol>
-    </div>
-  </details>
   <p class="note">Built-in data: ESPN's public scoreboard, box score and play-by-play feeds, including the odds ESPN publishes (supplied by DraftKings, ESPN's odds provider). History (odds snapshots, projections, results) is stored in this browser only.</p>
 </div></div>
 
@@ -3259,34 +3238,6 @@ function navApply(st){
   if (st.y) setTimeout(() => window.scrollTo(0, st.y), 60);
 }
 window.addEventListener('popstate', e => navApply(e.state || navFromHash()));
-/* cbbdata sign-up helper (Settings): talks to cbbdata.com directly from the browser; nothing is saved */
-(function cbdHelper(){
-  const $ = id => document.getElementById(id), msg = (t, bad) => { const m = $('cbdMsg'); if (m){ m.textContent = t; m.style.color = bad ? 'var(--bad, #f87171)' : ''; } };
-  const post = async (path, body) => { const r = await fetch('https://www.cbbdata.com/api/auth/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    let j = null; try { j = await r.json(); } catch {} return { ok: r.ok, status: r.status, j }; };
-  document.addEventListener('click', async e => {
-    if (e.target.id === 'cbdRegister'){
-      const u = $('cbdUser').value.trim(), em = $('cbdEmail').value.trim(), pw = $('cbdPw').value;
-      if (!u || !em || !pw) return msg('Fill in a username, email and password first.', true);
-      msg('Creating your account…');
-      try { const r = await post('register', { username: u, email: em, password: pw, confirm_password: pw });
-        if (r.status === 201 || r.ok) msg('Account created! Now click “2 · Get my key”.');
-        else msg('cbbdata said: ' + ((r.j && (r.j.message || r.j.error)) || 'HTTP ' + r.status) + ' — if you already have an account, just click “2 · Get my key”.', true);
-      } catch { msg('Couldn’t reach cbbdata.com. Check your connection and try again.', true); }
-    }
-    if (e.target.id === 'cbdLogin'){
-      const u = $('cbdUser').value.trim(), pw = $('cbdPw').value;
-      if (!u || !pw) return msg('Enter your username and password.', true);
-      msg('Getting your key…');
-      try { const r = await post('login', { username: u, password: pw });
-        const key = r.ok && r.j ? (typeof r.j === 'string' ? r.j : r.j.api_key || r.j.key || Object.values(r.j)[0]) : null;
-        if (key && typeof key === 'string'){ $('cbdKey').value = key; $('cbdKeyBox').style.display = ''; $('cbdPw').value = ''; msg('Got it. Your key is below.'); }
-        else msg('cbbdata said: ' + ((r.j && (r.j.message || r.j.error)) || 'HTTP ' + r.status) + '. Check the username and password.', true);
-      } catch { msg('Couldn’t reach cbbdata.com. Check your connection and try again.', true); }
-    }
-    if (e.target.id === 'cbdCopy'){ try { await navigator.clipboard.writeText($('cbdKey').value); e.target.textContent = 'Copied'; } catch { $('cbdKey').select(); } }
-  });
-})();
 function linkHref(el){ const d = el.dataset;
   if (d.team) return '#team=' + encodeURIComponent(d.team);
   if (d.player) return '#player=' + encodeURIComponent(d.player) + (d.pteam ? '&pteam=' + encodeURIComponent(d.pteam) : '') + (d.pname ? '&pname=' + encodeURIComponent(d.pname) : '');
