@@ -39,8 +39,12 @@ jobs:
             git archive FETCH_HEAD | tar -x -C data
           fi
 
+      - name: Install the Parquet reader (for Bart Torvik data from cbbdata)
+        run: npm install --no-save --no-audit --no-fund --prefix /tmp hyparquet@1 hyparquet-compressors@1
+
       - name: Collect games, lines and projections
         env:
+          CBD_API_KEY: ${{ secrets.CBD_API_KEY }}
           PREFERRED_BOOK: ${{ vars.PREFERRED_BOOK }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           ALERT_TOTAL_EDGE: ${{ vars.ALERT_TOTAL_EDGE }}
@@ -574,6 +578,63 @@ jobs:
             }
           }
 
+          /* ---------- Bart Torvik data via cbbdata (free API key, GitHub secret CBD_API_KEY) ----------
+             Once a day it downloads every Torvik dataset for the current season and saves it to data/torvik/<name>.json
+             (compact: { cols:[...], rows:[[...]] }), plus torvik/manifest.json describing each file. */
+          const TV_SEASON = (() => { const d = etDate(new Date()); const y = +d.slice(0, 4), m = +d.slice(5, 7); return m >= 7 ? y + 1 : y; })();
+          const TV_DATASETS = [
+            ['ratings',          'torvik/ratings',            { year: TV_SEASON }],
+            ['ratings_archive',  'torvik/ratings/archive',    { year: TV_SEASON }],
+            ['player_season',    'torvik/player/season',      { year: TV_SEASON }],
+            ['player_game',      'torvik/player/game',        { year: TV_SEASON }],
+            ['game_box',         'torvik/game/box',           { year: TV_SEASON }],
+            ['game_factors',     'torvik/game/factors',       { year: TV_SEASON }],
+            ['game_stats',       'torvik/game/stats',         { year: TV_SEASON }],
+            ['schedule',         'torvik/schedules',          { year: TV_SEASON }],
+            ['team_schedule',    'torvik/team_schedules',     { year: TV_SEASON }],
+            ['team_split_location',  'torvik/team/splits',    { split: 'location', year: TV_SEASON }],
+            ['team_split_game_type', 'torvik/team/splits',    { split: 'game_type', year: TV_SEASON }],
+            ['team_split_month',     'torvik/team/splits',    { split: 'month', year: TV_SEASON }],
+            ['team_split_result',    'torvik/team/splits',    { split: 'game_result', year: TV_SEASON }],
+            ['player_split_location','torvik/player/splits',  { split: 'location', year: TV_SEASON }],
+            ['player_split_result',  'torvik/player/splits',  { split: 'game_result', year: TV_SEASON }],
+            ['ap_rankings',      'rankings/ap',               { year: TV_SEASON }, true],
+            ['net',              'rankings/net',              { year: TV_SEASON }, true],
+            ['bpi',              'espn/bpi',                  { year: TV_SEASON }, true],
+            ['teams',            'data/teams',                {}],
+          ];
+          async function tvParquet(url){
+            const r = await fetch(url, { headers: { 'User-Agent': 'hoops-lab-collector' } });
+            const buf = Buffer.from(await r.arrayBuffer());
+            if (!r.ok || buf.slice(0, 4).toString() !== 'PAR1'){ const txt = buf.toString('utf8', 0, 300); throw new Error(`HTTP ${r.status}: ${txt.replace(/\s+/g, ' ').slice(0, 160)}`); }
+            const { parquetReadObjects } = await import('hyparquet'); const { compressors } = await import('hyparquet-compressors');
+            const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+            return await parquetReadObjects({ file: ab, compressors });
+          }
+          function tvCompact(rows){
+            const cols = rows.length ? Object.keys(rows[0]) : [];
+            const fix = v => typeof v === 'bigint' ? Number(v) : v instanceof Date ? v.toISOString().slice(0, 10) : (typeof v === 'number' && !Number.isInteger(v)) ? +v.toFixed(4) : v;
+            return { cols, rows: rows.map(r => cols.map(c => fix(r[c]))) };
+          }
+          async function updateTorvik(){
+            const key = env('CBD_API_KEY'); if (!key) return;
+            const man = readJ('torvik/manifest.json', null);
+            if (man && man.day === today && !env('TORVIK_FORCE')) return; // once per day
+            const out = { day: today, season: TV_SEASON, updated: new Date().toISOString(), datasets: {} };
+            fs.mkdirSync(path.join(DATA, 'torvik'), { recursive: true });
+            for (const [name, ep, params, retryNoYear] of TV_DATASETS){
+              try {
+                let rows = await tvParquet(`https://www.cbbdata.com/api/${ep}?${new URLSearchParams({ ...params, key })}`);
+                if (!rows.length && retryNoYear) rows = await tvParquet(`https://www.cbbdata.com/api/${ep}?${new URLSearchParams({ key })}`);
+                const c = tvCompact(rows); writeJ(`torvik/${name}.json`, c);
+                out.datasets[name] = { rows: c.rows.length, cols: c.cols, sample: c.rows.slice(0, 2), bytes: JSON.stringify(c).length };
+              } catch (e){ out.datasets[name] = { error: String(e.message || e).replace(key, '***').slice(0, 200) }; }
+            }
+            if (Object.values(out.datasets).every(v => v.error)) out.day = null; // nothing worked (bad key / service down): try again next run
+            writeJ('torvik/manifest.json', out);
+            status.torvik = Object.fromEntries(Object.entries(out.datasets).map(([k, v]) => [k, v.error ? 'error' : v.rows]));
+          }
+
           /* ---------- ATS + over/under records per team, from the last pregame line saved before tip (ESPN) ---------- */
           function addATS(ratings){
             const byP = new Map(perf.map(r => [r.gid, r])), T = ratings.teams, out = {};
@@ -667,6 +728,7 @@ jobs:
             writeJ('perf.json', perf);
             const idx = new Set(readJ('days/index.json', [])); daysToRun.forEach(d => idx.add(d)); writeJ('days/index.json', [...idx].sort());
             writeJ('cache.json', cache);
+            try { await updateTorvik(); } catch (e){ status.errors.push('torvik: ' + e.message); }
             writeJ('status.json', status);
             console.log(JSON.stringify(status, null, 1));
           })().catch(e => { console.error(e); process.exit(1); });
