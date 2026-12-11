@@ -309,14 +309,15 @@ const H1_PPP_FACTOR = 0.955;
 // disp*: how much to tighten (<1) or widen (>1) simulated outcomes so their spread matches real results — margins and totals separately,
 //   pregame (…P) and from halftime on (…H), blended by game time. wHalf*: weight on the observed scoring rate once a half has been played.
 //   Defaults measured on 460+ D1 games through Nov 16; the collector re-fits them as games come in.
-const CAL = { mktW: 0.75, h1: H1_PPP_FACTOR, totAdj: 0, dispMP: 0.85, dispTP: 1.2, dispMH: 0.88, dispTH: 0.98, dispH1M: 1.03, dispH1T: 1.04, wHalfM: 0.03, wHalfT: 0.22, src: 'defaults', data: null };
-const CAL_DEFAULTS = { mktW: 0.75, h1: H1_PPP_FACTOR, hca: 3.0, totAdj: 0, dispMP: 0.85, dispTP: 1.2, dispMH: 0.88, dispTH: 0.98, dispH1M: 1.03, dispH1T: 1.04, wHalfM: 0.03, wHalfT: 0.22, luck: { three: 0.80, ft: 0.90, two: 0.35 } };
+const CAL = { mktW: 0.75, h1: H1_PPP_FACTOR, totAdj: 0, dispMP: 0.85, dispTP: 1.2, dispMH: 0.88, dispTH: 0.98, dispH1M: 1.03, dispH1T: 1.04, wHalfM: 0.03, wHalfT: 0.22, betShrinkS: 0.4, betShrinkT: 0.1, src: 'defaults', data: null };
+const CAL_DEFAULTS = { mktW: 0.75, h1: H1_PPP_FACTOR, hca: 3.0, totAdj: 0, dispMP: 0.85, dispTP: 1.2, dispMH: 0.88, dispTH: 0.98, dispH1M: 1.03, dispH1T: 1.04, wHalfM: 0.03, wHalfT: 0.22, betShrinkS: 0.4, betShrinkT: 0.1, luck: { three: 0.80, ft: 0.90, two: 0.35 } };
 function applyCalib(c){
   if (!c) return; CAL.data = c; CAL.src = 'calibrated';
   if (c.mktW && c.mktW.use) CAL.mktW = c.mktW.value; if (c.h1 && c.h1.use) CAL.h1 = c.h1.value; if (c.hca && c.hca.use) LEAGUE.hcaPts = c.hca.value;
   if (c.totAdj && c.totAdj.use) CAL.totAdj = c.totAdj.value; if (c.disp && c.disp.use){ CAL.dispMP = c.disp.value; if (c.disp.kT != null) CAL.dispTP = c.disp.kT; }
   if (c.dispH && c.dispH.use){ CAL.dispMH = c.dispH.kM; CAL.dispTH = c.dispH.kT; }
   if (c.dispH1 && c.dispH1.use){ CAL.dispH1M = c.dispH1.kM; CAL.dispH1T = c.dispH1.kT; }
+  if (c.betShrink && c.betShrink.use){ CAL.betShrinkS = c.betShrink.s; CAL.betShrinkT = c.betShrink.t; }
   if (c.live && c.live.use){ CAL.wHalfM = Math.max(0.02, c.live.wM); CAL.wHalfT = Math.max(0.02, c.live.wT); }
   if (c.luck && c.luck.use){ for (const k of ['three', 'ft', 'two']) if (c.luck.value[k] != null) LUCK_SHARE[k] = c.luck.value[k]; }
 }
@@ -1622,16 +1623,17 @@ function pocketsHtml(){
     const p = S.proj.get(g.gid), ln = currentLine(g); if (!p || !ln || ln.total == null) continue;
     const projT = p.projT != null ? p.projT : p.pre ? p.pre.h + p.pre.a : null; if (projT == null) continue;
     const gap = projT - ln.total, tags = [];
-    if (Math.abs(gap) > 5) tags.push('gap5'); if (Math.abs(gap) > 3 && ln.total < 140) tags.push('low140');
+    if (Math.abs(gap) > 3 && ln.total < 140) tags.push('low140'); // the 5+-off pocket was dropped Dec 11 (its record came from an early-season bug)
     if (tags.length) rows.push({ g, ln, projT, gap, tags });
   }
   if (!rows.length) return '';
   rows.sort((a, b) => Math.abs(b.gap) - Math.abs(a.gap));
-  const P = S.ratings && S.ratings.pockets, recTxt = k => { const r = P && P[k]; return r && r.w + r.l ? ` <span class="note">(season ${r.w}-${r.l}${r.p ? '-' + r.p : ''}, ${Math.round(r.w / (r.w + r.l) * 100)}%)</span>` : ''; };
-  const label = { gap5: 'Model 5+ off the total', low140: '3+ off, total under 140' };
+  const P = S.ratings && S.ratings.pockets, one = r => r && r.w + r.l ? `${r.w}-${r.l}${r.p ? '-' + r.p : ''} (${Math.round(r.w / (r.w + r.l) * 100)}%)` : null;
+  const recTxt = () => { const a = one(P && P.low140), b = one(P && P.low140r); return a ? ` <span class="note">— season ${a}${b ? ` · since Nov 17 ${b}` : ''}</span>` : ''; };
+  const label = { low140: '3+ off, total under 140' };
   const tm = g => new Date(g.date).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   return `<div class="section" style="margin-bottom:12px;border-left:3px solid var(--away)"><h3 style="margin:0 0 4px">Totals worth monitoring <small>— ${rows.length} game${rows.length > 1 ? 's' : ''} ${S.date === todayStr() ? 'today' : 'on ' + new Date(S.date + 'T12:00').toLocaleDateString([], { month: 'short', day: 'numeric' })}</small></h3>
-    <div class="note" style="margin-bottom:6px">Pockets: <b>${label.gap5}</b>${recTxt('gap5')} · <b>${label.low140}</b>${recTxt('low140')}. Small samples — worth watching, not a proven edge.</div>
+    <div class="note" style="margin-bottom:6px">Pocket: model total <b>3+ points off</b> a DraftKings total <b>under 140</b>${recTxt()}. Small sample — worth watching, not a proven edge.</div>
     <div class="tw"><table><thead><tr><th style="text-align:left">Game</th><th>Tip</th><th>${esc(shortBook(rows[0].ln.book) || 'DK')} total</th><th>Model</th><th>Gap</th><th>Lean</th><th style="text-align:left">Pocket</th></tr></thead><tbody>
     ${rows.map(r => `<tr class="pocketrow" data-gid="${r.g.gid}" style="cursor:pointer"><td style="text-align:left">${esc(r.g.away.abbr)} @ ${esc(r.g.home.abbr)}</td><td class="num">${tm(r.g)}</td><td class="num">${r.ln.total}</td><td class="num">${r.projT.toFixed(1)}</td><td class="num"><b>${sgn(r.gap)}</b></td><td><b class="${r.gap > 0 ? 'good' : 'bad'}">${r.gap > 0 ? 'OVER' : 'UNDER'}</b></td><td style="text-align:left">${r.tags.map(t => `<span class="tag">${label[t]}</span>`).join(' ')}</td></tr>`).join('')}
     </tbody></table></div></div>`;
@@ -1713,7 +1715,15 @@ function betState(b){
     if (pv && pv.val != null){ v = b.side === 'o' ? pv.val - b.line : b.line - pv.val; text = `${esc(b.player)}: ${pv.val} ${PROP_STATS[b.stat] || b.stat} vs ${b.line}${pv.min ? ` (${pv.min} min)` : ''}`; }
     else text = started ? 'Waiting for box score…' : 'Not started'; }
   if (!started && b.type !== 'prop') text = `Tips ${new Date(g.date).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`;
-  return { known: true, g, v, final, text, chance, started };
+  // Pregame leans have been much weaker than the raw simulation says (checked against DraftKings' closing lines), so the
+  // chance is pulled toward 50% before tip — by the learned factor — and the pull fades out over the first half as live info arrives.
+  let scaled = false;
+  if (chance != null && b.type !== 'ml' && b.type !== 'prop' && !final){
+    const isTot = /total|tt/.test(b.type), k = isTot ? CAL.betShrinkT : CAL.betShrinkS;
+    const ramp = Math.min(1, gameElapsed(g) / (b.type.startsWith('h1') ? 600 : 1200)), f = k + (1 - k)*ramp;
+    if (f < 0.999){ chance = 0.5 + f*(chance - 0.5); scaled = true; }
+  }
+  return { known: true, g, v, final, text, chance, started, scaled };
 }
 function settleBets(){
   const list = myBets(); let changed = false;
@@ -1891,7 +1901,7 @@ function renderBets(){
       <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><span>${g ? `${esc(g.away.abbr)} <b>${g.away.score ?? ''}</b> @ ${esc(g.home.abbr)} <b>${g.home.score ?? ''}</b>` : esc(b.match)} <span class="na" style="font-style:normal">${esc(clock)}</span></span>
         <span>${b.status === 'open' ? `To win <b>${money(payout(b.odds, b.stake))}</b> on ${money(b.stake)}` : `<b class="${b.profit > 0 ? 'good' : b.profit < 0 ? 'bad' : ''}">${b.status === 'push' ? 'Push — ' + money(b.stake) + ' back' : money(b.profit, true)}</b>`}</span></div>
       <div class="note" style="margin-top:4px">${b.status === 'open' ? (st.text || '') : esc(b.finalText || '')}</div>
-      ${b.status === 'open' && st.chance != null ? `<div style="margin-top:6px;font-size:12px">Model chance this bet wins: <b class="model">${Math.round(st.chance*100)}%</b> <span class="tag">MODEL</span><div style="height:6px;background:var(--surface-3);border-radius:3px;margin-top:3px"><div style="height:6px;width:${Math.round(st.chance*100)}%;background:${st.chance >= 0.5 ? 'var(--good)' : 'var(--bad)'};border-radius:3px"></div></div></div>` : ''}
+      ${b.status === 'open' && st.chance != null ? `<div style="margin-top:6px;font-size:12px">Model chance this bet wins: <b class="model">${Math.round(st.chance*100)}%</b> <span class="tag">MODEL</span>${st.scaled ? ` <span class="note" title="Before and early in a game, the model's leans have been much weaker than its raw simulation says, so the chance is pulled toward 50%. The pull fades as the game goes on.">· ${st.started ? 'partly ' : ''}scaled to real results</span>` : ''}<div style="height:6px;background:var(--surface-3);border-radius:3px;margin-top:3px"><div style="height:6px;width:${Math.round(st.chance*100)}%;background:${st.chance >= 0.5 ? 'var(--good)' : 'var(--bad)'};border-radius:3px"></div></div></div>` : ''}
       <div style="display:flex;gap:6px;margin-top:8px"><button class="btn sm" data-betgame="${b.gid}" data-betday="${b.day}">Open game</button><button class="btn sm" data-editbet="${b.id}" data-editgid="${b.gid}">Edit</button><button class="btn sm" data-delbet="${b.id}">Delete</button></div>${b.edited ? `<div class="note">Edited ${new Date(b.edited).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</div>` : ''}</div>`; };
   const w = done.filter(b => b.status === 'won').length, l = done.filter(b => b.status === 'lost').length, pu = done.filter(b => b.status === 'push').length;
   const sumD = done.reduce((s2, b) => s2 + (b.profit || 0), 0), riskD = done.filter(b => b.status !== 'push').reduce((s2, b) => s2 + b.stake, 0);
@@ -3058,7 +3068,7 @@ async function renderPerf(){
   const nSrv = finals.filter(g => g.src === 'collector').length;
   await syncServer();
   // ---- self-calibration panel
-  const CD = CAL.data, need = { mktW: 150, h1: 300, hca: 250, luck: 600, totAdj: 150, disp: 150, dispH: 60, dispH1: 150, live: 200 };
+  const CD = CAL.data, need = { mktW: 150, h1: 300, hca: 250, luck: 600, totAdj: 150, disp: 150, dispH: 60, dispH1: 150, live: 200, betShrink: 400 };
   const calRow = (label, key, fmt, defV, desc) => { const c = CD && CD[key]; return `<tr><td>${label}<div class="note" style="margin:0">${desc}</div></td><td class="num">${fmt(defV)}</td><td class="num">${c ? fmt(c.value) : '—'}</td><td class="num">${c ? c.n : 0}</td><td>${c && c.use ? '<b class="good">In use</b>' : `<span class="na" style="font-style:normal">Collecting (needs ${need[key]})</span>`}</td></tr>`; };
   const lf = v => v ? `3P ${Math.round(v.three*100)}% · FT ${Math.round(v.ft*100)}% · 2P ${Math.round(v.two*100)}%` : '—';
   const calHtml = `<div class="section"><h3>Self-calibration <small>— model settings re-fit from logged results ${CD ? '· updated ' + ago(CD.updated) + ' from ' + CD.games + ' games' : ''}</small></h3>
@@ -3071,6 +3081,7 @@ async function renderPerf(){
     ${calRow('Outcome spread — pregame', 'disp', v => v == null ? '—' : typeof v === 'object' ? `margin ×${v.m.toFixed(2)} · total ×${v.t.toFixed(2)}` : `margin ×${(+v).toFixed(2)} · total ×${(CD && CD.disp && CD.disp.kT != null ? CD.disp.kT : CAL_DEFAULTS.dispTP).toFixed(2)}`, { m: CAL_DEFAULTS.dispMP, t: CAL_DEFAULTS.dispTP }, 'Tightens (×&lt;1) or widens (×&gt;1) the simulated results so win chances match how often bets really hit.')}
     ${calRow('Outcome spread — from halftime', 'dispH', v => v == null ? '—' : `margin ×${v.m.toFixed(2)} · total ×${v.t.toFixed(2)}`, { m: CAL_DEFAULTS.dispMH, t: CAL_DEFAULTS.dispTH }, 'Same idea for live chances; blends in from the pregame values over the first half.')}
     ${calRow('Outcome spread — 1st-half bets', 'dispH1', v => v == null ? '—' : `margin ×${v.m.toFixed(2)} · total ×${v.t.toFixed(2)}`, { m: CAL_DEFAULTS.dispH1M, t: CAL_DEFAULTS.dispH1T }, 'Same idea for first-half spreads and totals.')}
+    ${calRow('Pregame bet chances (spread · total)', 'betShrink', v => v == null ? '—' : `spread ×${(+v.s).toFixed(2)} · total ×${(+v.t).toFixed(2)}`, { s: CAL_DEFAULTS.betShrinkS, t: CAL_DEFAULTS.betShrinkT }, 'How much of a pregame lean has held up against DraftKings’ closing line (1 = all of it, 0 = none). My Bets pulls pregame chances toward 50% by this much; the pull fades over the first half.')}
     ${calRow('Live: weight on scoring so far', 'live', v => v == null ? '—' : `margin ${Math.round(v.m*100)}% · total ${Math.round(v.t*100)}%`, { m: CAL_DEFAULTS.wHalfM, t: CAL_DEFAULTS.wHalfT }, 'At halftime, how much the first half’s scoring changes the second-half projection (rest comes from the pregame number).')}
     </tbody></table><div class="note">A fitted value only replaces the default once its sample is large enough, so early-season noise can't throw the model off.</div></div>`;
   // ---- schedule spots
