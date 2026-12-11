@@ -500,6 +500,16 @@ jobs:
             if (LG.length >= 40){ const best = fn => { let b = null; for (let w = 0; w <= 0.6001; w += 0.02){ const e = mean(LG.map(fn(w))); if (!b || e < b.e) b = { w: +w.toFixed(2), e }; } return b.w; };
               const wM = best(w => g => Math.abs(g.h2m - ((1 - w)*g.pm*0.5 + w*g.h1m))), wT = best(w => g => Math.abs(g.h2t - ((1 - w)*g.pt*sh2 + w*g.h1t*sh2/(1 - sh2))));
               C.live = { value: { m: wM, t: wT }, wM, wT, n: LG.length, use: LG.length >= 200, def: { m: 0.03, t: 0.22 } }; }
+            // 8) Pregame bet chances vs how bets at DraftKings' closing line actually did. Fit: hit − 50% = s × (chance − 50%).
+            //    s = 1 means the chances are right, s = 0 means a pregame lean carries no information. Spreads and totals separately.
+            { const Phi = z => 0.5*(1 + erf(z/Math.SQRT2)); const fit = { s: [0, 0, 0], t: [0, 0, 0] };
+              for (const r of d1rows){ const c = r.cps.Pregame, x = byG.get(r.gid); if (!c.sr || !x || x.hs == null) continue;
+                const km = c.dk && typeof c.dk === 'object' ? c.dk.m : (c.dk || 1), kt = c.dk && typeof c.dk === 'object' ? c.dk.t : 1;
+                const sp = x.ln && x.ln.sp != null ? x.ln.sp : c.lineSpread, tl = x.ln && x.ln.t != null ? x.ln.t : c.lineTotal;
+                if (sp != null){ const res = (x.hs - x.as) + sp; if (res){ const p = Phi((c.projM + sp)/(c.sr[0]*km)) - 0.5, y = (res > 0 ? 1 : 0) - 0.5; fit.s[0] += p*y; fit.s[1] += p*p; fit.s[2]++; } }
+                if (tl != null){ const res = (x.hs + x.as) - tl; if (res){ const p = Phi((c.projT - tl)/(c.sr[1]*kt)) - 0.5, y = (res > 0 ? 1 : 0) - 0.5; fit.t[0] += p*y; fit.t[1] += p*p; fit.t[2]++; } } }
+              const sv = f => f[1] ? Math.max(0.05, Math.min(1, f[0]/f[1])) : null;
+              if (fit.s[2] >= 100) C.betShrink = { value: { s: +sv(fit.s).toFixed(2), t: +sv(fit.t).toFixed(2) }, s: +sv(fit.s).toFixed(2), t: +sv(fit.t).toFixed(2), n: Math.min(fit.s[2], fit.t[2]), use: Math.min(fit.s[2], fit.t[2]) >= 400, def: { s: 0.4, t: 0.1 } }; }
             return C;
           }
           function erf(x){ const t = 1/(1 + 0.3275911*Math.abs(x)), y = 1 - (((((1.061405429*t - 1.453152027)*t) + 1.421413741)*t - 0.284496736)*t + 0.254829592)*t*Math.exp(-x*x); return x >= 0 ? y : -y; }
@@ -609,13 +619,13 @@ jobs:
           /* Totals "pockets" to monitor: model's pregame total vs DraftKings' closing total (D1 vs D1). Bet = the model's side. */
           function addPockets(ratings){
             const T = ratings.teams, byP = new Map(perf.map(r => [r.gid, r]));
-            const P = { gap5: { w: 0, l: 0, p: 0 }, low140: { w: 0, l: 0, p: 0 }, any3: { w: 0, l: 0, p: 0 } };
+            const P = { gap5: { w: 0, l: 0, p: 0 }, low140: { w: 0, l: 0, p: 0 }, low140r: { w: 0, l: 0, p: 0, since: '2026-11-17' }, any3: { w: 0, l: 0, p: 0 } };
             for (const x of LOG.games){
               if (!x.ln || x.ln.t == null || x.hs == null || !T[String(x.h)] || !T[String(x.a)]) continue;
               const r = byP.get(x.gid), c = r && r.cps && r.cps.Pregame; if (!c || c.projT == null) continue;
               const edge = c.projT - x.ln.t, res = (x.hs + x.as) - x.ln.t, k = res === 0 ? 'p' : Math.sign(edge) === Math.sign(res) ? 'w' : 'l';
               if (Math.abs(edge) > 5) P.gap5[k]++;
-              if (Math.abs(edge) > 3 && x.ln.t < 140) P.low140[k]++;
+              if (Math.abs(edge) > 3 && x.ln.t < 140){ P.low140[k]++; if (x.day >= P.low140r.since) P.low140r[k]++; }
               if (Math.abs(edge) > 3) P.any3[k]++;
             }
             ratings.pockets = Object.assign(P, { updated: Date.now() });
