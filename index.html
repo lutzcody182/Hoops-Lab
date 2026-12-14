@@ -132,6 +132,7 @@ body.has-ticker main{padding-bottom:70px}
 .tile em{display:block;font-style:normal;font-size:11px;color:var(--text-secondary)}
 table{border-collapse:collapse;width:100%;font-size:12.5px}
 th,td{padding:5px 6px;text-align:right;border-bottom:1px solid var(--border);white-space:nowrap}
+.caltbl td:first-child{white-space:normal;min-width:240px;text-align:left}.caltbl td{white-space:normal}
 th{color:var(--text-muted);font-weight:600;font-size:11px;position:sticky;top:0;background:var(--surface-1)}
 th:first-child,td:first-child{text-align:left}
 tr.tot td{font-weight:700;border-top:1px solid #55544e}
@@ -314,6 +315,7 @@ const CAL_DEFAULTS = { mktW: 0.75, h1: H1_PPP_FACTOR, hca: 3.0, totAdj: 0, dispM
 function applyCalib(c){
   if (!c) return; CAL.data = c; CAL.src = 'calibrated';
   if (c.mktW && c.mktW.use) CAL.mktW = c.mktW.value; if (c.h1 && c.h1.use) CAL.h1 = c.h1.value; if (c.hca && c.hca.use) LEAGUE.hcaPts = c.hca.value;
+  LEAGUE.hcaConf = c.hcaConf && c.hcaConf.use ? c.hcaConf.value : undefined; // conference games' own home-court value
   if (c.totAdj && c.totAdj.use) CAL.totAdj = c.totAdj.value; if (c.disp && c.disp.use){ CAL.dispMP = c.disp.value; if (c.disp.kT != null) CAL.dispTP = c.disp.kT; }
   if (c.dispH && c.dispH.use){ CAL.dispMH = c.dispH.kM; CAL.dispTH = c.dispH.kT; }
   if (c.dispH1 && c.dispH1.use){ CAL.dispH1M = c.dispH1.kM; CAL.dispH1T = c.dispH1.kT; }
@@ -962,6 +964,9 @@ function simulate(inp, n){
 function isNonD1(id){ return S.conf.size >= 200 && !S.conf.has(String(id)); }
 function nonD1Rating(){ const L = (S.ratings && S.ratings.lg) || { eff: LEAGUE.eff, t: LEAGUE.pace }, n = S.ratings && S.ratings.nonD1;
   return n ? { o: n.o, d: n.d, t: n.t, gp: n.n, nonD1: true } : { o: L.eff*0.70, d: L.eff*1.23, t: L.t*1.12, gp: 0, nonD1: true }; }
+// home-court points for this game: conference games use their own value once the collector has enough of them
+function hcaFor(g){ if (g.neutral) return 0; const ch = S.conf.get(String(g.home.id)), ca = S.conf.get(String(g.away.id));
+  return LEAGUE.hcaConf != null && ch && ca && ch.name && ch.name === ca.name ? LEAGUE.hcaConf : LEAGUE.hcaPts; }
 function pregameModel(g){
   const H = S.priors.get(g.home.id), A = S.priors.get(g.away.id);
   const det = S.details.get(g.gid);
@@ -972,7 +977,7 @@ function pregameModel(g){
   if (RT && (RH || RA) && !(RH && RA)){ const nd = nonD1Rating(); if (!RH && isNonD1(g.home.id)) RH = nd; if (!RA && isNonD1(g.away.id)) RA = nd; }
   if (RH && RA){
     // Opponent-adjusted ratings built from every D1 game this season (blended with last season early on)
-    const L = S.ratings.lg, pace = RH.t*RA.t/L.t, hca = g.neutral ? 0 : LEAGUE.hcaPts;
+    const L = S.ratings.lg, pace = RH.t*RA.t/L.t, hca = hcaFor(g);
     ratings = { pace, h: pace*(RH.o*RA.d/L.eff)/100 + hca/2, a: pace*(RA.o*RH.d/L.eff)/100 - hca/2, adjusted: true, rh: RH, ra: RA };
     // injuries/absences (net rating per 100 possessions) and schedule spots (points), from the collector
     const ctx = S.gameCtx && S.gameCtx.get(g.gid); const notes = [];
@@ -981,7 +986,7 @@ function pregameModel(g){
     if (ctx && ctx.spot && ctx.spot.adj){ ratings.h += ctx.spot.adj/2; ratings.a -= ctx.spot.adj/2; notes.push(`schedule spot ${sgn(ctx.spot.adj)} pts ${g.home.abbr}`); }
     if (notes.length) ratings.adjNote = notes.join(', ');
   } else if (H && A && H.pace && A.pace && H.ortg && A.ortg && H.drtg && A.drtg){
-    const pace = H.pace*A.pace/LEAGUE.pace; const hca = g.neutral ? 0 : LEAGUE.hcaPts;
+    const pace = H.pace*A.pace/LEAGUE.pace; const hca = hcaFor(g);
     ratings = { pace, h: pace*(H.ortg*A.drtg/LEAGUE.eff)/100 + hca/2, a: pace*(A.ortg*H.drtg/LEAGUE.eff)/100 - hca/2 };
   }
   if (ln && ln.total != null && ln.homeSpread != null) market = { h: (ln.total - ln.homeSpread)/2, a: (ln.total + ln.homeSpread)/2 };
@@ -989,7 +994,7 @@ function pregameModel(g){
   if (market && ratings) out = { h: CAL.mktW*market.h + (1 - CAL.mktW)*ratings.h, a: CAL.mktW*market.a + (1 - CAL.mktW)*ratings.a, pace: ratings.pace, src: `Market line (${Math.round(CAL.mktW*100)}%) + ${ratings.adjusted ? 'opponent-adjusted' : 'raw season'} team ratings (${Math.round((1 - CAL.mktW)*100)}%)${ratings.adjNote ? ' · ' + ratings.adjNote : ''}` };
   else if (market) out = { h: market.h, a: market.a, pace: H?.pace && A?.pace ? H.pace*A.pace/LEAGUE.pace : (market.h + market.a)/(2*LEAGUE.ppp), src: 'Market line only (team ratings unavailable)' };
   else if (ratings) out = { h: ratings.h, a: ratings.a, pace: ratings.pace, src: `${ratings.adjusted ? 'Opponent-adjusted' : 'Raw season'} team ratings only (no line available)${ratings.adjNote ? ' · ' + ratings.adjNote : ''}` };
-  else { const hca = g.neutral ? 0 : LEAGUE.hcaPts; out = { h: LEAGUE.pace*LEAGUE.ppp + hca/2, a: LEAGUE.pace*LEAGUE.ppp - hca/2, pace: LEAGUE.pace, src: 'League-average baseline only (low confidence)', weak: true }; }
+  else { const hca = hcaFor(g); out = { h: LEAGUE.pace*LEAGUE.ppp + hca/2, a: LEAGUE.pace*LEAGUE.ppp - hca/2, pace: LEAGUE.pace, src: 'League-average baseline only (low confidence)', weak: true }; }
   if (CAL.totAdj){ out.h += CAL.totAdj/2; out.a += CAL.totAdj/2; out.totAdj = CAL.totAdj; } // learned pregame total bias (collector)
   out.hPPP = out.h/out.pace; out.aPPP = out.a/out.pace; out.ratings = ratings; out.market = market;
   return out;
@@ -3032,7 +3037,7 @@ async function renderLead(){
 async function renderPerf(){
   const m = document.getElementById('main');
   m.innerHTML = '<div class="empty">Loading stored history…</div>';
-  const [games, snaps, server] = await Promise.all([DB.all('games'), DB.all('snaps'), loadServerPerf()]);
+  const [games, snaps, server, tuning] = await Promise.all([DB.all('games'), DB.all('snaps'), loadServerPerf(), SRV.base ? srvGet('tuning.json', 30*60e3) : null]);
   const byG = {}; for (const s of snaps) (byG[s.gid] = byG[s.gid] || []).push(s);
   const cps = [['Pregame', 0], ['Halftime', 1200], ['10:00 left', 1800], ['5:00 left', 2100], ['2:00 left', 2280]];
   const pickAt = (arr, el) => { let best = null; for (const s of arr) { if (s.el <= el + 1 && (!best || s.el >= best.el)) best = s; } return best; };
@@ -3068,11 +3073,11 @@ async function renderPerf(){
   const nSrv = finals.filter(g => g.src === 'collector').length;
   await syncServer();
   // ---- self-calibration panel
-  const CD = CAL.data, need = { mktW: 150, h1: 300, hca: 250, luck: 600, totAdj: 150, disp: 150, dispH: 60, dispH1: 150, live: 200, betShrink: 400 };
+  const CD = CAL.data, need = { mktW: 150, h1: 300, hca: 250, hcaConf: 150, luck: 600, totAdj: 150, disp: 150, dispH: 60, dispH1: 150, live: 200, betShrink: 400 };
   const calRow = (label, key, fmt, defV, desc) => { const c = CD && CD[key]; return `<tr><td>${label}<div class="note" style="margin:0">${desc}</div></td><td class="num">${fmt(defV)}</td><td class="num">${c ? fmt(c.value) : '—'}</td><td class="num">${c ? c.n : 0}</td><td>${c && c.use ? '<b class="good">In use</b>' : `<span class="na" style="font-style:normal">Collecting (needs ${need[key]})</span>`}</td></tr>`; };
   const lf = v => v ? `3P ${Math.round(v.three*100)}% · FT ${Math.round(v.ft*100)}% · 2P ${Math.round(v.two*100)}%` : '—';
   const calHtml = `<div class="section"><h3>Self-calibration <small>— model settings re-fit from logged results ${CD ? '· updated ' + ago(CD.updated) + ' from ' + CD.games + ' games' : ''}</small></h3>
-    <table><thead><tr><th>Setting</th><th>Default</th><th>Fitted from data</th><th>Sample</th><th>Status</th></tr></thead><tbody>
+    <table class="caltbl"><thead><tr><th>Setting</th><th>Default</th><th>Fitted from data</th><th>Sample</th><th>Status</th></tr></thead><tbody>
     ${calRow('Market vs ratings blend', 'mktW', v => v == null ? '—' : Math.round(v*100) + '% market', CAL_DEFAULTS.mktW, 'How much the pregame projection leans on the sportsbook line vs Hoops Lab ratings (best fit to final margins).')}
     ${calRow('First-half scoring factor', 'h1', v => v == null ? '—' : v.toFixed(3), CAL_DEFAULTS.h1, 'First-half points ÷ half of regulation points.')}
     ${calRow('Home-court advantage', 'hca', v => v == null ? '—' : v.toFixed(2) + ' pts', CAL_DEFAULTS.hca, 'Average home margin beyond what the ratings expect on a neutral floor.')}
@@ -3082,6 +3087,7 @@ async function renderPerf(){
     ${calRow('Outcome spread — from halftime', 'dispH', v => v == null ? '—' : `margin ×${v.m.toFixed(2)} · total ×${v.t.toFixed(2)}`, { m: CAL_DEFAULTS.dispMH, t: CAL_DEFAULTS.dispTH }, 'Same idea for live chances; blends in from the pregame values over the first half.')}
     ${calRow('Outcome spread — 1st-half bets', 'dispH1', v => v == null ? '—' : `margin ×${v.m.toFixed(2)} · total ×${v.t.toFixed(2)}`, { m: CAL_DEFAULTS.dispH1M, t: CAL_DEFAULTS.dispH1T }, 'Same idea for first-half spreads and totals.')}
     ${calRow('Pregame bet chances (spread · total)', 'betShrink', v => v == null ? '—' : `spread ×${(+v.s).toFixed(2)} · total ×${(+v.t).toFixed(2)}`, { s: CAL_DEFAULTS.betShrinkS, t: CAL_DEFAULTS.betShrinkT }, 'How much of a pregame lean has held up against DraftKings’ closing line (1 = all of it, 0 = none). My Bets pulls pregame chances toward 50% by this much; the pull fades over the first half.')}
+    ${calRow('Home court — conference games', 'hcaConf', v => v == null ? 'same as above' : (+v).toFixed(1) + ' pts', null, 'Conference games get their own home-court value once there are 150+ of them (teams know each other; crowds are bigger).')}
     ${calRow('Live: weight on scoring so far', 'live', v => v == null ? '—' : `margin ${Math.round(v.m*100)}% · total ${Math.round(v.t*100)}%`, { m: CAL_DEFAULTS.wHalfM, t: CAL_DEFAULTS.wHalfT }, 'At halftime, how much the first half’s scoring changes the second-half projection (rest comes from the pregame number).')}
     </tbody></table><div class="note">A fitted value only replaces the default once its sample is large enough, so early-season noise can't throw the model off.</div></div>`;
   // ---- schedule spots
@@ -3097,6 +3103,22 @@ async function renderPerf(){
     const bucket = [['All', () => true], ['Edge < 2', x => x.edge < 2], ['Edge 2–4', x => x.edge >= 2 && x.edge < 4], ['Edge 4+', x => x.edge >= 4]];
     return `<div><h4 style="margin:0 0 6px">${label}</h4><table><thead><tr><th>Model lean</th><th>Games</th><th title="Average points the line moved toward the model's side between the first pregame number and the close">Avg CLV</th><th title="Share of games where the line moved toward the model">Beat close</th><th title="Record of the model's side against the line it was picked at">Record</th></tr></thead><tbody>
       ${bucket.map(([n, f]) => { const a = arr.filter(f); return a.length ? `<tr><td>${n}</td><td class="num">${a.length}</td><td class="num"><b class="${mean(a.map(x => x.clv)) > 0 ? 'good' : 'bad'}">${sgn(mean(a.map(x => x.clv)), 2)}</b></td><td class="num">${pct(a.filter(x => x.clv > 0).length/a.length, 0)}</td><td class="num">${rec(a)}</td></tr>` : ''; }).join('')}</tbody></table></div>`; };
+  // ---- line-movement scorecard (main skill check) + rating tuner
+  const MV = CD && CD.movement;
+  const mvTable = (kind, label) => { const S0 = MV && MV[kind]; if (!S0 || !S0.season) return `<div><h4 style="margin:0 0 6px">${label}</h4><div class="note">Builds as games finish.</div></div>`;
+    const cell = (q) => q && q.share != null ? `<b class="${q.share >= 0.53 ? 'good' : q.share <= 0.47 ? 'bad' : ''}">${Math.round(q.share * 100)}%</b> <span class="note">(${q.toward}-${q.away})</span>` : '—';
+    return `<div><h4 style="margin:0 0 6px">${label}</h4><table><thead><tr><th>Ratings vs early line</th><th>Season</th><th>Last 14 days</th><th title="Average points the line moved in the ratings' direction">Avg move</th></tr></thead><tbody>
+      ${['2', '4', '6'].map(th => `<tr><td>${th}+ pts apart</td><td class="num">${cell(S0.season[th])}</td><td class="num">${cell(S0.last14 && S0.last14[th])}</td><td class="num">${S0.season[th] ? sgn(S0.season[th].avg, 2) : '—'}</td></tr>`).join('')}</tbody></table></div>`; };
+  const mvHtml = `<div class="section"><h3>Line-movement scorecard <small>— when Hoops Lab’s ratings disagree with the early line, does the closing line move their way?</small></h3>
+    <div class="two">${mvTable('spread', 'Spreads')}${mvTable('total', 'Totals')}</div>
+    <div class="note">The share of line moves that went <b>toward</b> the ratings (toward–away; games where the line didn’t move aren’t counted). 50% = no skill; above ~53% means the market tends to agree with the ratings later — the clearest sign of a real edge, and it shows up long before win-loss records settle. Early line = the first pregame number the collector saw (usually the 3am run); close = DraftKings via ESPN.</div></div>`;
+  const TN = tuning, tp = p => p ? `last season = ${p.K} games · keep ${Math.round(p.keep * 100)}% · half-weight after ${p.half} days · garbage time ${p.gt ? 'removed' : 'kept'} · blowout cap ${p.cap ? p.cap + '/100' : 'none'} · home court ${p.hca ?? '—'}` : '—';
+  const tuneHtml = `<div class="section"><h3>Rating tuner <small>— weekly replay of recent games to pick the best rating settings${TN ? ' · last run ' + esc(TN.day) : ''}</small></h3>
+    ${TN ? `<table><thead><tr><th></th><th>Settings</th><th>Margin miss</th><th>Total miss</th><th title="How far the ratings' spread was from DraftKings' closing spread, on average">Gap to DK spread</th></tr></thead><tbody>
+      <tr><td>Before this run</td><td>${tp(TN.current.p)}</td><td class="num">${TN.current.mMAE}</td><td class="num">${TN.current.tMAE}</td><td class="num">${TN.current.dkGap ?? '—'}</td></tr>
+      <tr><td><b>In use now</b></td><td>${tp(TN.best)}</td><td class="num"><b>${TN.bestScore.mMAE}</b></td><td class="num"><b>${TN.bestScore.tMAE}</b></td><td class="num"><b>${TN.bestScore.dkGap ?? '—'}</b></td></tr></tbody></table>
+      <div class="note">Replayed ${TN.evalDays.length} days (${esc(TN.evalDays[0])} – ${esc(TN.evalDays[TN.evalDays.length - 1])}, ${TN.games} games), rebuilding the ratings each day from earlier games only. ${TN.adopted ? 'New settings were adopted.' : 'Kept the current settings — nothing beat them by enough to switch.'} Re-runs every 7 days.</div>`
+    : '<div class="note">Runs on the collector’s next morning update.</div>'}</div>`;
   const clvHtml = `<div class="section"><h3>Closing line value <small>— did the line move toward the model's side before tip-off?</small></h3><div class="two">${clvBlock('sp', 'Spreads')}${clvBlock('to', 'Totals')}</div>
     <div class="note">The model's "lean" is its side at the first pregame line the collector saw; CLV compares that number with the closing line from the same book. So far the model's pregame leans have <b>not</b> beaten the close — treat gaps under 4 points as noise. Consistently positive CLV is the best long-run sign of a real edge — records alone take hundreds of games to mean much. This is tracking, not betting advice.</div></div>`;
   const h1Rows = finals.filter(g => g.h1H != null && g.h1A != null && g.cps && g.cps.Pregame && g.cps.Pregame.projH1T != null).map(g => ({ err: g.cps.Pregame.projH1T - (g.h1H + g.h1A), lineErr: g.cps.Pregame.lineH1Total != null ? g.cps.Pregame.lineH1Total - (g.h1H + g.h1A) : null, errM: g.cps.Pregame.projH1M - (g.h1H - g.h1A) }));
@@ -3108,7 +3130,7 @@ async function renderPerf(){
   <div class="two"><div class="section"><h3>Win probability calibration</h3>${calChart || '<div class="note">Not enough data yet.</div>'}</div>
   <div><div class="section"><h3>Luck-adjustment check (halftime)</h3>${lucky.length ? `<table><tbody><tr><td>Games</td><td class="num">${lucky.length}</td></tr><tr><td>Luck-adjusted model total MAE</td><td class="num">${f1(mae(lucky.map(x => x.errT)))}</td></tr><tr><td>Naive extrapolation MAE</td><td class="num">${f1(mae(lucky.map(x => x.naiveErr)))}</td></tr></tbody></table><div class="note">If the luck adjustment is working, the model's error should be smaller than the naive extrapolation's.</div>` : '<div class="note">Not enough data yet.</div>'}</div>
   <div class="section"><h3>By situation</h3><table><thead><tr><th></th><th>N</th><th>Total MAE</th><th>Margin MAE</th><th>Brier</th></tr></thead><tbody>${sit}</tbody></table></div></div></div>
-  ${calHtml}${clvHtml}${spotHtml}${h1Sec}
+  ${mvHtml}${tuneHtml}${calHtml}${clvHtml}${spotHtml}${h1Sec}
   <div class="section"><h3>By conference <small>(halftime projections, home team's conference)</small></h3>${confRows ? `<table><thead><tr><th>Conference</th><th>Games</th><th>Total MAE</th><th>Margin MAE</th><th>Brier</th></tr></thead><tbody>${confRows}</tbody></table>` : '<div class="note">Not enough data yet.</div>'}</div>
   <div class="section"><h3>Review a past game <small>— click to open the scoreboard on that date with the game's saved projections</small></h3>${list ? `<div class="tw"><table><thead><tr><th>Date</th><th>Game</th><th>Conf</th><th>Snapshots</th><th>Pregame total</th></tr></thead><tbody>${list}</tbody></table></div>` : '<div class="note">Nothing stored yet.</div>'}</div>`;
   m.querySelectorAll('[data-pscope]').forEach(b => b.addEventListener('click', () => { S.perfScope = b.dataset.pscope; renderPerf(); }));
