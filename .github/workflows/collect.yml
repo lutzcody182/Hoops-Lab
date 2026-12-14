@@ -205,42 +205,92 @@ jobs:
             }
           }
           function prevSeasonStats(id, season){ try { return JSON.parse(cache[`hl.ts.${id}.${season - 1}`]).v || null; } catch { return null; } }
-          function computeRatings(LOG, asOf = null, light = false){
-            const d1 = new Set(S.conf.keys());
-            const games = LOG.games.filter(x => (!d1.size || (d1.has(x.h) && d1.has(x.a))) && x.hp && x.ap && (!asOf || x.day <= asOf));
-            // garbage-time filter: use only possessions before the game was decided (when play-by-play allows)
-            const useGT = x => x.gt && x.gt.hpos >= 20 && x.gt.apos >= 20;
-            for (const x of games){ if (useGT(x)){ x._hs = x.gt.hs; x._as = x.gt.as; x._hp = x.gt.hpos; x._ap = x.gt.apos; } else { x._hs = x.hs; x._as = x.as; x._hp = x.hp; x._ap = x.ap; } }
-            const possOf = x => (x._hp + x._ap) / 2;
-            const fullPoss = x => (x.hp + x.ap) / 2; // tempo always uses the whole game (garbage-time filter is for efficiency only)
+          /* Rating-engine settings. The weekly tuner (tuneRatings) replays the season and keeps whichever settings predict best.
+             K: how many games last season counts as · keep: how much of last season's rating carries over (rest = average)
+             half: days until a game counts half as much · gt: drop garbage time · cap: largest per-100-possession margin a single game can count for (0 = none)
+             hca: home-court points for non-conference games (conference games use their own calibrated value once there are enough) */
+          const TUNE_DEFAULTS = { K: 3, keep: 0.65, half: 45, gt: true, cap: 0, hca: 3.2 };
+          let TUNE = Object.assign({}, TUNE_DEFAULTS, (readJ('tuning.json', {}) || {}).best || {});
+          const confOf = id => ((S.conf.get(String(id)) || {}).name || '');
+          const isConfGame = x => !x.n && !!confOf(x.h) && confOf(x.h) === confOf(x.a); // same conference, not a neutral site
+          const hcaPtsFor = (x, o) => x.n ? 0 : (isConfGame(x) && H.LEAGUE.hcaConf != null ? H.LEAGUE.hcaConf : ((o && o.hca) || TUNE.hca || H.LEAGUE.hcaPts));
+          // Core opponent-adjusted efficiency ratings (used by computeRatings and by the tuner)
+          function rateCore(games, asOf, opt){
+            const o = Object.assign({}, TUNE, opt || {});
+            for (const x of games){ const g = o.gt && x.gt && x.gt.hpos >= 20 && x.gt.apos >= 20; x._hs = g ? x.gt.hs : x.hs; x._as = g ? x.gt.as : x.as; x._hp = g ? x.gt.hpos : x.hp; x._ap = g ? x.gt.apos : x.ap; }
+            const possOf = x => (x._hp + x._ap) / 2, fullPoss = x => (x.hp + x.ap) / 2;
             let pts = 0, ps = 0; for (const x of games){ pts += x._hs + x._as; ps += 2 * possOf(x); }
             const lgEff = games.length > 40 ? pts / ps * 100 : H.LEAGUE.eff;
             const lgT = games.length > 40 ? mean(games.map(x => fullPoss(x) * 40 / (40 + 5 * x.ot))) : H.LEAGUE.pace;
-            const teams = new Set([...d1, ...games.flatMap(x => [x.h, x.a])]);
-            const hcaEff = (H.LEAGUE.hcaPts / 2) / lgT * 100;
-            const K = 3; // last season counts as 3 games (backtest: current-season results should take over faster), so current-season results take over within a few weeks
+            const d1 = new Set(S.conf.keys()), teams = new Set([...d1, ...games.flatMap(x => [x.h, x.a])]);
             const prior = {};
-            for (const id of teams){ const p = prevSeasonStats(id, LOG.season); const reg = (v, m) => v == null || !isFinite(v) ? m : m + 0.65 * (v - m);
+            for (const id of teams){ const p = prevSeasonStats(id, LOG.season); const reg = (v, m) => v == null || !isFinite(v) ? m : m + o.keep * (v - m);
               prior[id] = { o: reg(p && p.ortg, lgEff), d: reg(p && p.drtg, lgEff), t: reg(p && p.pace, lgT), known: !!p }; }
             const byTeam = {}; for (const x of games){ (byTeam[x.h] = byTeam[x.h] || []).push(x); (byTeam[x.a] = byTeam[x.a] || []).push(x); }
             let R = {}; for (const id of teams) R[id] = Object.assign({}, prior[id]);
             const nowT = asOf ? Date.parse(asOf + 'T23:59:00Z') : Date.now();
+            const pre = games.map(x => { const poss = possOf(x), mins = (40 + 5 * x.ot) / 40; let ho = x._hs / poss * 100, ao = x._as / poss * 100;
+              if (o.cap > 0){ const mid = (ho + ao) / 2, half = Math.max(-o.cap, Math.min(o.cap, ho - ao)) / 2; ho = mid + half; ao = mid - half; }
+              const adj = (hcaPtsFor(x, o) / 2) / lgT * 100, age = (nowT - Date.parse(x.day + 'T12:00:00Z')) / 86400e3;
+              return { x, ho, ao, adj, w: Math.pow(0.5, Math.max(0, age) / o.half), tp: fullPoss(x) / mins }; });
+            const byT = {}; for (const q of pre){ (byT[q.x.h] = byT[q.x.h] || []).push(q); (byT[q.x.a] = byT[q.x.a] || []).push(q); }
             for (let it = 0; it < 30; it++){
               const N = {};
               for (const id of teams){
-                const pr = prior[id]; let O = pr.o * K, D = pr.d * K, T = pr.t * K, W = K;
-                for (const x of byTeam[id] || []){
-                  const home = x.h === id, opp = home ? x.a : x.h, op = R[opp] || { o: lgEff, d: lgEff, t: lgT };
-                  const mins = (40 + 5 * x.ot) / 40, poss = possOf(x);
-                  const ortg = (home ? x._hs : x._as) / poss * 100, drtg = (home ? x._as : x._hs) / poss * 100;
-                  const adj = x.n ? 0 : (home ? hcaEff : -hcaEff);
-                  const age = (nowT - Date.parse(x.day + 'T12:00:00Z')) / 86400e3, w = Math.pow(0.5, Math.max(0, age) / 45);
-                  O += w * (ortg - adj) * lgEff / op.d; D += w * (drtg + adj) * lgEff / op.o; T += w * (fullPoss(x) / mins) * lgT / op.t; W += w;
-                }
+                const pr = prior[id]; let O = pr.o * o.K, D = pr.d * o.K, T = pr.t * o.K, W = o.K;
+                for (const q of byT[id] || []){ const home = q.x.h === id, op = R[home ? q.x.a : q.x.h] || { o: lgEff, d: lgEff, t: lgT };
+                  const ortg = home ? q.ho : q.ao, drtg = home ? q.ao : q.ho, adj = home ? q.adj : -q.adj;
+                  O += q.w * (ortg - adj) * lgEff / op.d; D += q.w * (drtg + adj) * lgEff / op.o; T += q.w * q.tp * lgT / op.t; W += q.w; }
                 N[id] = { o: O / W, d: D / W, t: T / W };
               }
               R = N;
             }
+            return { R, lgEff, lgT, teams, prior, possOf, fullPoss };
+          }
+          /* Weekly tuner: replay the last ~4 weeks day by day (ratings built only from earlier games), score each setting by how well it
+             predicted the actual margins and totals, and keep the best. Only switches if it beats the current settings by a real margin. */
+          function tuneRatings(force){
+            const old = readJ('tuning.json', null);
+            if (!force && old && old.day && (Date.parse(today) - Date.parse(old.day)) / 86400e3 < 7) return old;
+            const t0 = Date.now(), d1 = new Set(S.conf.keys());
+            const all = LOG.games.filter(x => (!d1.size || (d1.has(x.h) && d1.has(x.a))) && x.hp && x.ap && x.hs != null).sort((a, b) => a.day < b.day ? -1 : a.day > b.day ? 1 : 0);
+            const byDay = {}; for (const x of all) (byDay[x.day] = byDay[x.day] || []).push(x);
+            const days = Object.keys(byDay).filter(d => byDay[d].length >= 8 && d < today).sort().slice(-28).filter((d, i, a) => (a.length - 1 - i) % 2 === 0);
+            if (days.length < 6) return old;
+            const prevDay = d => new Date(Date.parse(d + 'T12:00:00Z') - 86400e3).toISOString().slice(0, 10);
+            const score = opt => { let em = 0, et = 0, ek = 0, n = 0, nk = 0;
+              for (const d of days){ const before = all.filter(x => x.day < d); const { R, lgEff, lgT } = rateCore(before, prevDay(d), opt);
+                for (const x of byDay[d]){ const rh = R[x.h], ra = R[x.a]; if (!rh || !ra) continue; const poss = rh.t * ra.t / lgT;
+                  const pm = poss * (rh.o * ra.d - ra.o * rh.d) / (lgEff * 100) + hcaPtsFor(x, opt), pt = poss * (rh.o * ra.d + ra.o * rh.d) / (lgEff * 100);
+                  em += Math.abs(pm - (x.hs - x.as)); et += Math.abs(pt - (x.hs + x.as)); n++;
+                  if (x.ln && x.ln.sp != null){ ek += Math.abs(pm + x.ln.sp); nk++; } } }
+              return { loss: +(em / n + 0.5 * et / n).toFixed(3), mMAE: +(em / n).toFixed(2), tMAE: +(et / n).toFixed(2), dkGap: nk ? +(ek / nk).toFixed(2) : null, n }; };
+            const GRID = { K: [2, 3, 5, 8], keep: [0.5, 0.65, 0.8], half: [21, 30, 45, 90, 150], gt: [true, false], cap: [0, 30, 40], hca: [2.5, 3.2, 4, 5] };
+            const cur = Object.assign({}, TUNE), curScore = score(cur), tried = [{ p: cur, ...curScore }];
+            let best = Object.assign({}, cur), bestScore = curScore;
+            for (let pass = 0; pass < 2; pass++){
+              for (const k of Object.keys(GRID)){
+                for (const v of GRID[k]){ if (best[k] === v) continue; const cand = Object.assign({}, best, { [k]: v }); const sc = score(cand); tried.push({ p: cand, ...sc });
+                  if (sc.loss < bestScore.loss - 0.015){ best = cand; bestScore = sc; } } // a single setting must earn its change (ignore noise-sized gains)
+              }
+            }
+            const adopt = bestScore.loss < curScore.loss - 0.03; // must beat the current settings by a real margin
+            const out = { day: today, updated: new Date().toISOString(), seconds: Math.round((Date.now() - t0) / 1000), evalDays: days, games: curScore.n,
+              current: { p: cur, ...curScore }, best: adopt ? best : cur, bestScore: adopt ? bestScore : curScore, candidate: { p: best, ...bestScore }, adopted: adopt,
+              defaults: TUNE_DEFAULTS, tried: tried.filter((t, i, A) => A.findIndex(u => JSON.stringify(u.p) === JSON.stringify(t.p)) === i).sort((a, b) => a.loss - b.loss).slice(0, 12),
+              history: [...((old && old.history) || []), { day: today, p: adopt ? best : cur, loss: (adopt ? bestScore : curScore).loss, mMAE: (adopt ? bestScore : curScore).mMAE, adopted: adopt }].slice(-20) };
+            TUNE = Object.assign({}, adopt ? best : cur);
+            writeJ('tuning.json', out);
+            status.tuning = { adopted: adopt, loss: out.bestScore.loss, seconds: out.seconds };
+            return out;
+          }
+          function computeRatings(LOG, asOf = null, light = false){
+            const d1 = new Set(S.conf.keys());
+            const games = LOG.games.filter(x => (!d1.size || (d1.has(x.h) && d1.has(x.a))) && x.hp && x.ap && (!asOf || x.day <= asOf));
+            const { R, lgEff, lgT, teams, prior, possOf, fullPoss } = rateCore(games, asOf);
+            const byTeam = {}; for (const x of games){ (byTeam[x.h] = byTeam[x.h] || []).push(x); (byTeam[x.a] = byTeam[x.a] || []).push(x); }
+            const useGT = x => TUNE.gt && x.gt && x.gt.hpos >= 20 && x.gt.apos >= 20;
+            const hcaEff = (H.LEAGUE.hcaPts / 2) / lgT * 100;
             if (light){ const out = {}; [...teams].filter(id => d1.has(id) || !d1.size).sort((a, b) => (R[b].o - R[b].d) - (R[a].o - R[a].d)).forEach((id, i) => out[id] = [+(R[id].o - R[id].d).toFixed(2), i + 1, +R[id].o.toFixed(1), +R[id].d.toFixed(1), +R[id].t.toFixed(1)]); return { games: games.length, teams: out }; }
             // Season profiles: strength of schedule, clutch, halftime adjustment, four factors (offense & defense)
             const prof = {};
@@ -270,7 +320,7 @@ jobs:
               AO = NO; AD = ND; }
             // recent form: last 8 D1 games, opponent-adjusted with the season ratings
             const form = {}; for (const id of teams){ const gs = (byTeam[id] || []).slice().sort((a, b) => a.day < b.day ? 1 : -1).slice(0, 8); if (gs.length < 3) continue;
-              let O = 0, D = 0; for (const x of gs){ const home = x.h === id, opp = home ? x.a : x.h, op = R[opp]; if (!op) continue; const poss = possOf(x), adj = x.n ? 0 : (home ? hcaEff : -hcaEff);
+              let O = 0, D = 0; for (const x of gs){ const home = x.h === id, opp = home ? x.a : x.h, op = R[opp]; if (!op) continue; const poss = possOf(x), ha = (hcaPtsFor(x) / 2) / lgT * 100, adj = home ? ha : -ha;
                 O += ((home ? x._hs : x._as)/poss*100 - adj)*lgEff/op.d; D += ((home ? x._as : x._hs)/poss*100 + adj)*lgEff/op.o; }
               form[id] = { o: O/gs.length, d: D/gs.length, gp: gs.length }; }
             const formRank = Object.keys(form).sort((a, b) => (form[b].o - form[b].d) - (form[a].o - form[a].d)); formRank.forEach((id, i) => form[id].rk = i + 1);
@@ -304,7 +354,7 @@ jobs:
                 const adj = x.n ? 0 : (dh ? hcaEff : -hcaEff); // the D1 side's home edge
                 Dd.push(((dh ? x.hs : x.as) / poss * 100 - adj) * lgEff / r.o); O.push(((dh ? x.as : x.hs) / poss * 100 + adj) * lgEff / r.d); Tt.push((poss / mins) * lgT / r.t); }
               if (O.length >= 20) nonD1 = { o: +mean(O).toFixed(1), d: +mean(Dd).toFixed(1), t: +mean(Tt).toFixed(1), n: O.length }; }
-            return { updated: Date.now(), season: LOG.season, games: games.length, lg: { eff: +lgEff.toFixed(2), t: +lgT.toFixed(2) }, teams: out, nonD1,
+            return { updated: Date.now(), season: LOG.season, games: games.length, lg: { eff: +lgEff.toFixed(2), t: +lgT.toFixed(2) }, tune: Object.assign({}, TUNE), teams: out, nonD1,
               lgFF: Object.fromEntries(FK.map(k => [k, rd(lgF[k])])), gtGames: games.filter(useGT).length,
               method: 'Opponent- and home-court-adjusted offense/defense (points per 100 possessions) and tempo, iterated over every D1-vs-D1 game; garbage time (decided-game minutes) excluded when play-by-play allows; last season regressed 35% to average counts as 3 games; tempo uses whole-game possessions; recent games weighted more (45-day half-life).' };
           }
@@ -448,11 +498,14 @@ jobs:
             const T = ratings.teams, lg = ratings.lg; const res = [];
             for (const x of games){ const rh = T[x.h], ra = T[x.a]; if (!rh || !ra) continue; const poss = rh.t*ra.t/lg.t;
               const pred = poss*(rh.o*ra.d - ra.o*rh.d)/(lg.eff*100); res.push({ x, r: (x.hs - x.as) - pred }); }
-            const home = res.filter(e => !e.x.n);
-            if (home.length){ const v = mean(home.map(e => e.r)); C.hca = { value: +Math.max(1.5, Math.min(7, v)).toFixed(2), raw: +v.toFixed(2), n: home.length, use: home.length >= 250, def: H.CAL_DEFAULTS.hca }; }
+            // conference games get their own home-court value once there are enough of them (teams know each other; crowds are bigger)
+            const confHome = res.filter(e => !e.x.n && isConfGame(e.x));
+            if (confHome.length){ const v = mean(confHome.map(e => e.r)); C.hcaConf = { value: +Math.max(1.5, Math.min(7, v)).toFixed(2), raw: +v.toFixed(2), n: confHome.length, use: confHome.length >= 150, def: null }; }
+            const home = res.filter(e => !e.x.n && !(C.hcaConf && C.hcaConf.use && isConfGame(e.x)));
+            if (home.length){ const v = mean(home.map(e => e.r)); C.hca = { value: +(TUNE.hca || Math.max(1.5, Math.min(7, v))).toFixed(2), raw: +v.toFixed(2), n: home.length, use: home.length >= 250, def: H.CAL_DEFAULTS.hca, method: TUNE.hca ? 'tuned (walk-forward)' : 'residual' }; }
             const hcaV = C.hca ? C.hca.value : H.LEAGUE.hcaPts;
             const spots = { rest: {}, road: {} };
-            for (const e of res){ const r = e.r - (e.x.n ? 0 : hcaV);
+            for (const e of res){ const r = e.r - (e.x.n ? 0 : (C.hcaConf && C.hcaConf.use && isConfGame(e.x) ? C.hcaConf.value : hcaV));
               const sh = spotInfo(e.x.h, e.x.day, false, !!e.x.n), sa = spotInfo(e.x.a, e.x.day, true, !!e.x.n);
               if (sh.rest != null && sa.rest != null){ const b = restBucket(Math.max(-3, Math.min(3, sh.rest - sa.rest))); const q = spots.rest[b] = spots.rest[b] || { n: 0, s: 0 }; q.n++; q.s += r; }
               if (!e.x.n){ const b = roadBucket(sa.road); const q = spots.road[b] = spots.road[b] || { n: 0, s: 0 }; q.n++; q.s += r; } }
@@ -500,6 +553,18 @@ jobs:
             if (LG.length >= 40){ const best = fn => { let b = null; for (let w = 0; w <= 0.6001; w += 0.02){ const e = mean(LG.map(fn(w))); if (!b || e < b.e) b = { w: +w.toFixed(2), e }; } return b.w; };
               const wM = best(w => g => Math.abs(g.h2m - ((1 - w)*g.pm*0.5 + w*g.h1m))), wT = best(w => g => Math.abs(g.h2t - ((1 - w)*g.pt*sh2 + w*g.h1t*sh2/(1 - sh2))));
               C.live = { value: { m: wM, t: wT }, wM, wT, n: LG.length, use: LG.length >= 200, def: { m: 0.03, t: 0.22 } }; }
+            // 9) Line-movement scorecard: when Hoops Lab's ratings disagreed with the earliest line we saw, did the closing line
+            //    (DraftKings, via ESPN) move toward the ratings? Moving toward us is the clearest sign of real skill, long before win-loss records settle.
+            { const mv = { spread: {}, total: {} }, cut = new Date(Date.parse(today + 'T12:00:00Z') - 14*86400e3).toISOString().slice(0, 10);
+              const add = (kind, span, th, moved) => { const q = ((mv[kind][span] = mv[kind][span] || {})[th] = mv[kind][span][th] || { toward: 0, away: 0, none: 0, pts: 0 });
+                if (moved > 0) q.toward++; else if (moved < 0) q.away++; else q.none++; q.pts += moved; };
+              for (const r of d1rows){ const x = byG.get(r.gid), e = r.cps.Early || r.cps.Pregame; if (!x || !x.ln || !e || !e.preR) continue;
+                const rm = e.preR[0] - e.preR[1], rt = e.preR[0] + e.preR[1];
+                for (const span of ['season', ...(x.day >= cut ? ['last14'] : [])]){
+                  if (e.lineSpread != null && x.ln.sp != null){ const lean = rm - (-e.lineSpread), moved = Math.sign(lean) * ((-x.ln.sp) - (-e.lineSpread)); for (const th of [2, 4, 6]) if (Math.abs(lean) >= th) add('spread', span, th, moved); }
+                  if (e.lineTotal != null && x.ln.t != null){ const lean = rt - e.lineTotal, moved = Math.sign(lean) * (x.ln.t - e.lineTotal); for (const th of [2, 4, 6]) if (Math.abs(lean) >= th) add('total', span, th, moved); } } }
+              for (const k of ['spread', 'total']) for (const sp in mv[k]) for (const th in mv[k][sp]){ const q = mv[k][sp][th], n = q.toward + q.away + q.none; q.n = n; q.avg = n ? +(q.pts / n).toFixed(2) : 0; q.share = q.toward + q.away ? +(q.toward / (q.toward + q.away)).toFixed(3) : null; delete q.pts; }
+              C.movement = mv; }
             // 8) Pregame bet chances vs how bets at DraftKings' closing line actually did. Fit: hit − 50% = s × (chance − 50%).
             //    s = 1 means the chances are right, s = 0 means a pregame lean carries no information. Spreads and totals separately.
             { const Phi = z => 0.5*(1 + erf(z/Math.SQRT2)); const fit = { s: [0, 0, 0], t: [0, 0, 0] };
@@ -543,6 +608,9 @@ jobs:
               if (s) cps[name] = { el: s.el, h: s.h, a: s.a, projT: s.projT, projM: s.projM, pHome: s.pHome, naiveT: s.naiveT, lineTotal: s.lineTotal, lineSpread: s.lineSpread, projPoss: s.projPoss,
                 ...(s.projH1T != null ? { projH1T: s.projH1T, projH1M: s.projH1M, lineH1Total: s.lineH1Total, lineH1Spread: s.lineH1Spread } : {}), ...(s.preM ? { preM: s.preM, preR: s.preR } : {}), ...(s.ta != null ? { ta: s.ta, dk: s.dk } : {}), ...(s.sr ? { sr: s.sr } : {}), ...(s.s1 ? { s1: s.s1 } : {}) };
             }
+            // earliest pregame look (usually the 3am run): the line then + what the ratings said, for the line-movement scorecard
+            { const e = arr.find(x => x.status === 'pre' && (x.lineSpread != null || x.lineTotal != null));
+              if (e) cps.Early = { ts: e.ts, lineSpread: e.lineSpread, lineTotal: e.lineTotal, projM: e.projM, projT: e.projT, ...(e.preR ? { preR: e.preR } : {}) }; }
             const D1s = new Set(S.conf.keys());
             perf.push({ gid: meta.gid, d1: g && D1s.size ? D1s.has(String(g.home.id)) && D1s.has(String(g.away.id)) : undefined, day: meta.day, home: meta.home, away: meta.away, conf: meta.conf, h: meta.h, a: meta.a, finalPoss: meta.finalPoss, ot: !!meta.ot, pregameLine: meta.pregameLine || null, cps, n: arr.length,
               h1H: g && g.home.lines.length ? g.home.lines[0] : null, h1A: g && g.away.lines.length ? g.away.lines[0] : null, clv: clvFor(D, meta) });
@@ -645,6 +713,7 @@ jobs:
             S.games.clear(); S.details.clear();
             // make sure last-season stats are cached for the rating priors (spread over runs)
             for (const id of S.conf.keys()){ if (priorBudget <= 0) break; if (!cache[`hl.ts.${id}.${season - 1}`]){ priorBudget--; await H.loadPrior(id); } }
+            try { tuneRatings(!!env('TUNE_FORCE')); } catch (e){ status.errors.push('tuner: ' + e.message); } // weekly: pick the rating settings that predict best
             const ratings = computeRatings(LOG); S.ratings = ratings; status.ratedGames = ratings.games;
             computeImpacts();
             // shot model: D1 make rates by zone from every logged shot location
